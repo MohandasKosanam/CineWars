@@ -1,0 +1,695 @@
+/* Dedicated Multiplayer Arena Layout — Desktop & Mobile Portrait/Landscape */
+.arena {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+  overflow: hidden;
+  z-index: 1;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* Minimal top bar inside gameplay */
+.arena-topbar {
+  height: 52px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid rgba(42, 43, 49, 0.65);
+  background: rgba(8, 9, 12, 0.88);
+  flex-shrink: 0;
+  z-index: 10;
+}
+
+.arena-topbar-left,
+.arena-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.arena-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.arena-pill strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+/* Opponents Row */
+.arena-opponents {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 14px;
+  padding: 12px 16px 6px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+
+.arena-opponents::-webkit-scrollbar {
+  display: none;
+}
+
+.opponent-seat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 112px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(17, 18, 22, 0.78);
+  transition: border-color 200ms, background-color 200ms, transform 200ms;
+  position: relative;
+}
+
+.opponent-seat.is-active {
+  border-color: var(--text-primary);
+  background: var(--bg-elevated);
+  transform: translateY(2px);
+}
+
+.opponent-seat.is-disconnected {
+  opacity: 0.48;
+}
+
+.opponent-seat.is-skipped {
+  border-color: var(--star-gold);
+  animation: cw-seat-skipped 1.1s var(--ease-cinematic) both;
+}
+
+@keyframes cw-seat-skipped {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  30%, 60% { transform: scale(0.95); opacity: 0.55; }
+}
+
+.fx-twist-pill {
+  animation: cw-twist-pill 0.72s var(--ease-cinematic) both;
+}
+
+@keyframes cw-twist-pill {
+  0% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.08); border-color: var(--star-gold); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+
+.fx-climax-timer {
+  animation: cw-climax-timer 0.72s var(--ease-cinematic) both;
+}
+
+@keyframes cw-climax-timer {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(1.16); }
+  55% { transform: scale(0.84); }
+}
+
+.opponent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.opponent-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.opponent-mini-hand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+}
+
+.opponent-mini-card {
+  width: 24px;
+  height: 34px;
+  border-radius: 3px;
+  overflow: hidden;
+  margin-left: -8px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.72);
+}
+
+.opponent-mini-card:first-child {
+  margin-left: 0;
+}
+
+.opponent-mini-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.opponent-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* Central Table Area */
+.arena-center {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.5vh, 14px);
+  padding: 8px 20px 10px;
+  position: relative;
+}
+
+.table-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 4.5vw, 52px);
+  width: 100%;
+  min-height: 0;
+}
+
+.deck-stack {
+  position: relative;
+  width: clamp(86px, min(12.5vw, 16vh), 136px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.deck-stack-visual {
+  position: relative;
+  width: 100%;
+}
+
+.deck-ghost {
+  position: absolute;
+  inset: 0;
+  transform: translate(-3px, 4px);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.deck-ghost-2 {
+  position: absolute;
+  inset: 0;
+  transform: translate(-6px, 8px);
+  opacity: 0.44;
+  pointer-events: none;
+}
+
+.deck-btn {
+  width: 100%;
+  padding: 0;
+  position: relative;
+  z-index: 2;
+  border-radius: 6%;
+  background: #08090C;
+  transition: transform 180ms var(--ease-cinematic);
+}
+
+.deck-btn:disabled {
+  opacity: 1 !important;
+  cursor: default;
+  filter: brightness(0.92);
+}
+
+.deck-btn:hover:not(:disabled) {
+  transform: translateY(-4px);
+}
+
+.center-card-slot {
+  position: relative;
+  width: clamp(112px, min(16.5vw, 19.5vh), 178px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.slot-label {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #8E8F9A;
+  white-space: nowrap;
+}
+
+.slot-label strong {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.prev-card-slot {
+  width: clamp(64px, min(8.8vw, 11.5vh), 98px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.72;
+}
+
+.prev-card-empty {
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  border-radius: 5.5%;
+  border: 1px dashed var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.connection-ribbon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 247, 244, 0.2);
+  background: rgba(17, 18, 22, 0.96);
+  font-size: 12px;
+  color: #E2E3EA;
+  max-width: min(92vw, 560px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.connection-ribbon strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.turn-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.turn-banner .is-you {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.turn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-primary);
+}
+
+.turn-dot.is-gold {
+  background: var(--star-gold);
+}
+
+/* Local Player Hand Dock */
+.arena-hand-dock {
+  flex-shrink: 0;
+  border-top: 1px solid rgba(42, 43, 49, 0.75);
+  background: rgba(8, 9, 12, 0.96);
+  padding: 10px 16px max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 8;
+}
+
+.hand-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 1120px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.hand-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.hand-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hand-strip {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 0;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding: 14px 18px 4px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hand-strip.is-scrollable {
+  justify-content: flex-start;
+}
+
+.hand-card-wrap {
+  flex: 0 0 auto;
+  width: clamp(92px, min(11.5vw, 15vh), 126px);
+  margin-left: 10px;
+  position: relative;
+  transition: transform 200ms var(--ease-cinematic), margin 200ms var(--ease-cinematic);
+  cursor: pointer;
+}
+
+.hand-strip.is-scrollable .hand-card-wrap {
+  margin-left: -18px;
+}
+
+.hand-strip.is-scrollable .hand-card-wrap:first-child,
+.hand-card-wrap:first-child {
+  margin-left: 0;
+}
+
+.hand-card-wrap.is-selected {
+  transform: translateY(-18px) scale(1.05);
+  z-index: 25 !important;
+  margin-right: 10px;
+}
+
+@media (hover: hover) {
+  .hand-card-wrap:hover:not(.is-selected) {
+    transform: translateY(-10px);
+    z-index: 15 !important;
+  }
+}
+
+/* Short Desktop & Laptop Viewports (e.g. 1024x576, 1280x600) — CW-003A Fix
+ * Switches opponent tiles to sleek horizontal pills and bounds center/hand height
+ * so opponent seat, turn status, countdown timer, ribbon, and hand NEVER overlap.
+ */
+@media (max-height: 680px) and (min-width: 721px) {
+  .arena-topbar {
+    height: 42px;
+    padding: 0 14px;
+  }
+  .arena-topbar .btn-icon {
+    width: 32px;
+    height: 32px;
+  }
+  .arena-opponents {
+    padding: 6px 14px 4px;
+    gap: 8px;
+  }
+  .opponent-seat {
+    flex-direction: row;
+    min-width: auto;
+    padding: 5px 11px;
+    gap: 8px;
+  }
+  .opponent-mini-hand {
+    display: none;
+  }
+  .opponent-name {
+    max-width: 110px;
+    font-size: 12px;
+  }
+  .opponent-count {
+    font-size: 11px;
+    color: #C4C5CE;
+    padding-left: 6px;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .arena-center {
+    padding: 4px 16px 6px;
+    gap: 6px;
+  }
+  .turn-banner {
+    flex-shrink: 0;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .table-stage {
+    gap: clamp(18px, 4vw, 42px);
+  }
+  .deck-stack {
+    width: clamp(72px, 15vh, 108px);
+    gap: 4px;
+  }
+  .center-card-slot {
+    width: clamp(96px, 20vh, 138px);
+    gap: 4px;
+  }
+  .prev-card-slot {
+    width: clamp(56px, 11.5vh, 82px);
+    gap: 4px;
+  }
+  .slot-label {
+    font-size: 10px;
+    color: #B4B5C0;
+  }
+  .connection-ribbon {
+    padding: 4px 12px;
+    font-size: 11.5px;
+    color: #E8E9F0;
+  }
+  .arena-hand-dock {
+    padding: 6px 14px max(8px, env(safe-area-inset-bottom));
+    gap: 4px;
+  }
+  .hand-strip {
+    padding: 12px 12px 4px;
+  }
+  .hand-card-wrap {
+    width: clamp(72px, 13vh, 96px);
+  }
+}
+
+/* Portrait Mobile Optimizations */
+@media (max-width: 720px) {
+  .arena-topbar {
+    height: 46px;
+    padding: 0 12px;
+  }
+
+  .hide-mobile {
+    display: none !important;
+  }
+
+  .arena-opponents {
+    padding: 8px 10px 4px;
+    gap: 8px;
+    justify-content: flex-start;
+    justify-content: safe center;
+  }
+
+  .opponent-seat {
+    min-width: 96px;
+    padding: 7px 9px;
+    gap: 4px;
+  }
+
+  .opponent-mini-hand {
+    display: none;
+  }
+
+  .arena-center {
+    padding: 6px 12px;
+    gap: 10px;
+  }
+
+  .table-stage {
+    gap: 14px;
+  }
+
+  .prev-card-slot {
+    display: none;
+  }
+
+  .deck-stack {
+    width: 90px;
+  }
+
+  .center-card-slot {
+    width: 136px;
+  }
+
+  .hand-controls {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .hand-strip {
+    justify-content: flex-start;
+    padding: 18px 12px 4px;
+  }
+
+  .hand-card-wrap {
+    width: 72px;
+    margin-left: 5px;
+  }
+
+  .hand-strip.is-scrollable .hand-card-wrap {
+    margin-left: -14px;
+  }
+
+  .hand-card-wrap.is-selected {
+    transform: translateY(-14px) scale(1.04);
+  }
+}
+
+@media (max-width: 360px) {
+  .arena-topbar {
+    height: 44px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .arena-topbar-right {
+    gap: 5px;
+  }
+  .arena-topbar .btn-icon {
+    width: 32px;
+    height: 32px;
+    padding: 6px;
+  }
+  .deck-stack {
+    width: 76px;
+  }
+  .center-card-slot {
+    width: 114px;
+  }
+  .hand-card-wrap {
+    width: 66px;
+    margin-left: 4px;
+  }
+  .connection-ribbon {
+    font-size: 11px;
+    padding: 4px 10px;
+  }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .arena-topbar {
+    height: 36px;
+    padding: 0 12px;
+  }
+  .arena-topbar .btn-icon {
+    width: 28px;
+    height: 28px;
+    padding: 5px;
+  }
+  .arena-opponents {
+    padding: 3px 10px 2px;
+    gap: 6px;
+    justify-content: center;
+  }
+  .opponent-seat {
+    flex-direction: row;
+    min-width: auto;
+    padding: 3px 8px;
+    gap: 6px;
+  }
+  .opponent-name {
+    max-width: 72px;
+    font-size: 10.5px;
+  }
+  .opponent-count {
+    font-size: 9.5px;
+  }
+  .opponent-mini-hand {
+    display: none;
+  }
+  .arena-center {
+    padding: 2px 12px;
+    gap: 4px;
+  }
+  .turn-banner {
+    gap: 8px;
+    font-size: 11px;
+  }
+  .table-stage {
+    gap: 18px;
+  }
+  .prev-card-slot {
+    width: 48px;
+    gap: 2px;
+  }
+  .prev-card-empty {
+    font-size: 7px;
+    letter-spacing: 0.02em;
+  }
+  .center-card-slot {
+    width: 74px;
+    gap: 2px;
+  }
+  .deck-stack {
+    width: 54px;
+    gap: 2px;
+  }
+  .slot-label {
+    font-size: 9px;
+    line-height: 1;
+    color: #B4B5C0;
+  }
+  .connection-ribbon {
+    padding: 2px 10px;
+    font-size: 9.5px;
+    line-height: 1.3;
+  }
+  .arena-hand-dock {
+    padding: 4px 12px max(4px, env(safe-area-inset-bottom));
+    gap: 2px;
+  }
+  .hand-controls {
+    font-size: 11px;
+  }
+  .hand-controls .btn-sm {
+    padding: 3px 10px;
+    font-size: 10.5px;
+  }
+  .hand-card-wrap {
+    width: 54px;
+    margin-left: 6px;
+  }
+  .hand-strip.is-scrollable .hand-card-wrap {
+    margin-left: -10px;
+  }
+  .hand-card-wrap.is-selected {
+    transform: translateY(-8px) scale(1.06);
+  }
+  .hand-strip {
+    padding: 10px 10px 2px;
+  }
+}

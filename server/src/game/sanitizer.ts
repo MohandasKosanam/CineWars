@@ -1,0 +1,89 @@
+import crypto from 'node:crypto';
+
+const AVATAR_IDS = [
+  'aperture',
+  'prism',
+  'horizon',
+  'eclipse',
+  'monolith',
+  'nova',
+  'orbit',
+  'frame',
+] as const;
+
+export function sanitizePlayerName(raw: unknown): { ok: boolean; value: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, value: '', error: 'Please enter a valid player name.' };
+  }
+  // Remove control chars, HTML brackets, and collapse whitespace
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length < 2) {
+    return { ok: false, value: '', error: 'Name must be at least 2 characters.' };
+  }
+  if (cleaned.length > 20) {
+    return { ok: false, value: '', error: 'Name must be 20 characters or fewer.' };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function sanitizeAvatar(raw: unknown): string {
+  if (typeof raw === 'string' && (AVATAR_IDS as readonly string[]).includes(raw)) {
+    return raw;
+  }
+  return 'aperture';
+}
+
+export function sanitizeMovieTitle(raw: unknown): { ok: boolean; value: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, value: '', error: 'Please enter a movie title.' };
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return { ok: false, value: '', error: 'Movie title cannot be empty.' };
+  }
+  if (cleaned.length > 120) {
+    return { ok: false, value: '', error: 'Movie title is too long.' };
+  }
+  return { ok: true, value: cleaned };
+}
+
+export function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length !== 6) return null;
+  return digits;
+}
+
+export function generateSecureRoomCode(): string {
+  // Secure 6-digit numeric code: 100000–999999
+  const num = crypto.randomInt(100000, 1000000);
+  return String(num);
+}
+
+export function generateSessionToken(): string {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function generateId(prefix = 'id'): string {
+  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
+}
+
+export function secureShuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}

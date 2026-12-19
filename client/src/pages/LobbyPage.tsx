@@ -1,0 +1,341 @@
+import React, { useState } from 'react';
+import { Check, Copy, Link2, LogOut, Play, Settings } from 'lucide-react';
+import { motion } from 'framer-motion';
+import type { PublicGameSnapshot, RoomSettings } from '../types';
+import { AvatarBadge } from '../components/AvatarBadge';
+import { Starfield } from '../components/Starfield';
+import { Wordmark } from '../components/Wordmark';
+
+interface LobbyPageProps {
+  snapshot: PublicGameSnapshot;
+  connected: boolean;
+  onToggleReady: () => void;
+  onStartGame: () => void;
+  onUpdateSettings: (settings: Partial<RoomSettings>) => void;
+  onOpenSettings: () => void;
+  onLeave: () => void;
+  actionError: string | null;
+}
+
+export const LobbyPage: React.FC<LobbyPageProps> = ({
+  snapshot,
+  connected,
+  onToggleReady,
+  onStartGame,
+  onUpdateSettings,
+  onOpenSettings,
+  onLeave,
+  actionError,
+}) => {
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const self = snapshot.players.find((p) => p.id === snapshot.selfId);
+  const isHost = Boolean(self?.isHost);
+  const allReady = snapshot.players.length >= 2 && snapshot.players.every((p) => p.isHost || p.ready);
+  const emptySlots = Math.max(0, snapshot.settings.maxPlayers - snapshot.players.length);
+
+  const inviteLink = `${window.location.origin}/?join=${snapshot.roomCode}`;
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(snapshot.roomCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  return (
+    <div style={{ position: 'relative', minHeight: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <Starfield subtle />
+
+      <header
+        style={{
+          position: 'relative',
+          zIndex: 5,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '20px max(20px, calc((100vw - 920px) / 2))',
+          borderBottom: '1px solid rgba(42,43,49,0.55)',
+        }}
+      >
+        <Wordmark size={20} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span
+            className="arena-pill"
+            aria-label={connected ? 'Connected' : 'Reconnecting'}
+          >
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: connected ? 'var(--status-valid)' : 'var(--star-gold)',
+              }}
+            />
+            {connected ? 'Live' : 'Reconnecting'}
+          </span>
+          <button className="btn-icon" onClick={onOpenSettings} aria-label="Settings">
+            <Settings size={16} />
+          </button>
+          <button className="btn btn-ghost btn-sm" onClick={onLeave} aria-label="Leave room">
+            <LogOut size={15} />
+            <span className="hide-mobile">Leave</span>
+          </button>
+        </div>
+      </header>
+
+      <main
+        style={{
+          position: 'relative',
+          zIndex: 5,
+          width: 'min(100%, 920px)',
+          margin: '0 auto',
+          padding: '36px 20px 48px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 32,
+        }}
+      >
+        {/* Room Code Header */}
+        <section
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'flex-end',
+            justifyContent: 'space-between',
+            gap: 20,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--text-tertiary)', marginBottom: 6 }}>
+              Room Code
+            </div>
+            <div
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 'clamp(36px, 7vw, 52px)',
+                fontWeight: 600,
+                letterSpacing: '0.16em',
+                lineHeight: 1,
+              }}
+              aria-label={`Room code ${snapshot.roomCode.split('').join(' ')}`}
+            >
+              {snapshot.roomCode}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <button className="btn btn-secondary" onClick={copyCode}>
+              {copiedCode ? <Check size={15} /> : <Copy size={15} />}
+              {copiedCode ? 'Copied Code' : 'Copy Code'}
+            </button>
+            <button className="btn btn-secondary" onClick={copyLink}>
+              {copiedLink ? <Check size={15} /> : <Link2 size={15} />}
+              {copiedLink ? 'Link Copied' : 'Share Invite Link'}
+            </button>
+          </div>
+        </section>
+
+        {/* Player Slots */}
+        <section>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 600 }}>
+              Players ({snapshot.players.length}/{snapshot.settings.maxPlayers})
+            </h2>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+              gap: 10,
+            }}
+          >
+            {snapshot.players.map((pl) => (
+              <motion.div
+                key={pl.id}
+                layout
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  border: `1px solid ${pl.id === snapshot.selfId ? 'var(--border-strong)' : 'var(--border-subtle)'}`,
+                  background: 'var(--bg-secondary)',
+                  opacity: pl.connected ? 1 : 0.52,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <AvatarBadge avatar={pl.avatar} size={36} active={pl.isHost || pl.ready} />
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 14,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {pl.name}
+                      {pl.id === snapshot.selfId && (
+                        <span style={{ color: 'var(--text-tertiary)', fontWeight: 400, marginLeft: 5 }}>(you)</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span
+                        style={{
+                          width: 5,
+                          height: 5,
+                          borderRadius: '50%',
+                          background: pl.connected ? 'var(--status-valid)' : 'var(--text-tertiary)',
+                        }}
+                      />
+                      {pl.connected ? 'Connected' : 'Reconnecting'}
+                    </div>
+                  </div>
+                </div>
+
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    letterSpacing: '0.06em',
+                    textTransform: 'uppercase',
+                    color: pl.isHost || pl.ready ? 'var(--status-valid)' : 'var(--text-tertiary)',
+                  }}
+                >
+                  {pl.isHost ? 'Host' : pl.ready ? 'Ready' : 'Waiting'}
+                </span>
+              </motion.div>
+            ))}
+
+            {Array.from({ length: emptySlots }).map((_, idx) => (
+              <div
+                key={`empty-${idx}`}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px dashed var(--border-subtle)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  color: 'var(--text-tertiary)',
+                  fontSize: 12.5,
+                  minHeight: 62,
+                }}
+              >
+                Open seat
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Match Settings */}
+        <section className="lobby-settings-grid">
+          <div className="field">
+            <label htmlFor="lobby-timer">Turn Timer</label>
+            <select
+              id="lobby-timer"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.turnTimerSeconds}
+              onChange={(e) => onUpdateSettings({ turnTimerSeconds: Number(e.target.value) })}
+            >
+              {[30, 45, 60, 90].map((s) => (
+                <option key={s} value={s}>{s} seconds</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="lobby-hand">Starting Hand</label>
+            <select
+              id="lobby-hand"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.startingHandSize}
+              onChange={(e) => onUpdateSettings({ startingHandSize: Number(e.target.value) })}
+            >
+              {[5, 7, 10].map((h) => (
+                <option key={h} value={h}>{h} cards</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="lobby-challenge">Challenge Window</label>
+            <select
+              id="lobby-challenge"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.challengeWindowSeconds}
+              onChange={(e) => onUpdateSettings({ challengeWindowSeconds: Number(e.target.value) })}
+            >
+              {[10, 15, 20].map((s) => (
+                <option key={s} value={s}>{s} seconds</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="lobby-mode">Mode</label>
+            <select
+              id="lobby-mode"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.gameMode}
+              onChange={(e) => onUpdateSettings({ gameMode: e.target.value as 'classic' | 'quick' })}
+            >
+              <option value="classic">Classic</option>
+              <option value="quick">Quick</option>
+            </select>
+          </div>
+        </section>
+
+        {actionError && <div className="notice error">{actionError}</div>}
+
+        {/* Action Bar */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            {snapshot.players.length < 2
+              ? 'Share the 6-digit code or invite link to bring at least 2 players in.'
+              : allReady
+                ? 'Everyone is ready.'
+                : 'Waiting for all players to ready up.'}
+          </span>
+
+          {isHost ? (
+            <button
+              className="btn btn-primary btn-lg"
+              disabled={!allReady}
+              onClick={onStartGame}
+            >
+              <Play size={16} />
+              Start Game
+            </button>
+          ) : (
+            <button
+              className={`btn btn-lg ${self?.ready ? 'btn-secondary' : 'btn-primary'}`}
+              onClick={onToggleReady}
+            >
+              {self?.ready ? 'Cancel Ready' : 'Ready Up'}
+            </button>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+};

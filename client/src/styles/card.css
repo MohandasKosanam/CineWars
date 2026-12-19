@@ -1,0 +1,326 @@
+/* Reusable Data-Driven 5:7 Card System — Minimalist V2.0 */
+.cw-card {
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  border-radius: 5.5%;
+  overflow: hidden;
+  background: #0D0E12;
+  color: #F8F7F4;
+  box-shadow: var(--shadow-card-sm);
+  text-align: left;
+  user-select: none;
+  --accent: #D0A673;
+  transition: transform 220ms var(--ease-cinematic), box-shadow 220ms var(--ease-cinematic), opacity 180ms;
+}
+
+.cw-card.actor { --accent: var(--cat-actor); }
+.cw-card.heroine { --accent: var(--cat-heroine); }
+.cw-card.director { --accent: var(--cat-director); }
+.cw-card.music { --accent: var(--cat-music); }
+.cw-card.comedian { --accent: var(--cat-comedian); }
+.cw-card.support { --accent: var(--cat-support); }
+.cw-card.special { --accent: var(--cat-special); }
+
+/* Universal Minimalist Card Back — EXACT approved image, zero borders/text/numbers */
+.cw-card.is-back {
+  background: #08090C;
+  border: 0;
+}
+
+.cw-card-back-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+
+/* Front Portrait */
+.cw-card-portrait {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #14151A;
+}
+
+.cw-card-portrait img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--fx, 50%) var(--fy, 35%);
+  transform: scale(var(--fz, 1));
+  transform-origin: var(--fx, 50%) var(--fy, 35%);
+  display: block;
+  pointer-events: none;
+}
+
+/* Restrained cinematic vignette behind typography */
+.cw-card-portrait::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    rgba(8, 9, 12, 0.78) 0%,
+    rgba(8, 9, 12, 0.12) 19%,
+    rgba(8, 9, 12, 0) 44%,
+    rgba(8, 9, 12, 0.22) 55%,
+    rgba(8, 9, 12, 0.84) 76%,
+    rgba(8, 9, 12, 0.98) 100%
+  );
+  pointer-events: none;
+}
+
+/* Subtle hairline ring (never heavy golden/metallic frames) */
+.cw-card-hairline {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgba(248, 247, 244, 0.12);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.cw-card.is-selected {
+  box-shadow: 0 22px 46px rgba(0, 0, 0, 0.75), 0 0 0 2px #F8F7F4;
+}
+
+.cw-card.is-disabled {
+  opacity: 0.42;
+  filter: grayscale(0.45);
+}
+
+/* Card Top Row */
+.cw-card-top {
+  position: absolute;
+  z-index: 3;
+  top: 5.2%;
+  left: 6.2%;
+  right: 6.2%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: rgba(248, 247, 244, 0.9);
+}
+
+.cw-card-brand {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 4.5cqw;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.cw-card-id {
+  font-family: var(--font-mono);
+  font-size: 4.1cqw;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(248, 247, 244, 0.88);
+}
+
+/* Bottom Legend */
+.cw-card-legend {
+  position: absolute;
+  bottom: 5.2%;
+  left: 6.2%;
+  right: 6.2%;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 1.9cqw;
+}
+
+.cw-card-tag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2cqw;
+}
+
+.cw-card-category {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5cqw;
+  font-size: 3.5cqw;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--accent);
+  line-height: 1;
+}
+
+.cw-card-category::before {
+  content: '';
+  width: 1.8cqw;
+  height: 1.8cqw;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.cw-card-roster {
+  font-size: 3.2cqw;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: rgba(248, 247, 244, 0.78);
+  font-weight: 600;
+}
+
+.cw-card-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 10.6cqw;
+  line-height: 0.96;
+  letter-spacing: -0.03em;
+  color: #F8F7F4;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.cw-card-name.is-long {
+  font-size: 8.4cqw;
+}
+
+.cw-card-name.is-very-long {
+  font-size: 7.2cqw;
+}
+
+.cw-card-bar {
+  width: 16cqw;
+  height: 0.9cqw;
+  background: var(--accent);
+  border-radius: 2px;
+  margin-top: 0.6cqw;
+}
+
+/* Special Card Minimalist Fronts */
+.cw-special-bg {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 34%, #1C1E26 0%, #0D0E12 65%, #08090C 100%);
+  overflow: hidden;
+}
+
+.cw-special-bg[data-power='cut'] {
+  background: radial-gradient(circle at 50% 32%, #24211D 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='interval'] {
+  background: radial-gradient(circle at 50% 32%, #1C212A 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='flashback'] {
+  background: radial-gradient(circle at 50% 32%, #231D29 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='crossover'] {
+  background: linear-gradient(142deg, #122424 0% 48%, #261B1A 52% 100%);
+}
+.cw-special-bg[data-power='reboot'] {
+  background: radial-gradient(circle at 50% 32%, #172520 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='double'] {
+  background: radial-gradient(circle at 50% 32%, #262019 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='climax'] {
+  background: radial-gradient(circle at 50% 32%, #2B1919 0%, #0D0E12 66%, #08090C 100%);
+}
+.cw-special-bg[data-power='twist'] {
+  background: radial-gradient(circle at 50% 32%, #1F1D2C 0%, #0D0E12 66%, #08090C 100%);
+}
+
+.cw-special-center {
+  position: absolute;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 62%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 0.7cqw solid rgba(248, 247, 244, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #F8F7F4;
+}
+
+.cw-special-center::after {
+  content: '';
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  border: 0.45cqw dashed rgba(230, 199, 125, 0.36);
+}
+
+.cw-special-glyph {
+  font-family: var(--font-display);
+  font-size: 26cqw;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: #F8F7F4;
+}
+
+.cw-card-instruction {
+  font-size: 4.7cqw;
+  line-height: 1.24;
+  color: rgba(248, 247, 244, 0.9);
+  border-top: 0.45cqw solid rgba(248, 247, 244, 0.24);
+  padding-top: 2cqw;
+  text-wrap: balance;
+}
+
+/* Signature Minimalist Special-Card Animations */
+.cw-card.fx-cut { animation: cw-fx-cut 0.72s var(--ease-cinematic) both; }
+.cw-card.fx-interval { animation: cw-fx-interval 0.8s var(--ease-cinematic) both; }
+.cw-card.fx-flashback { animation: cw-fx-flashback 0.78s var(--ease-cinematic) both; }
+.cw-card.fx-crossover { animation: cw-fx-crossover 0.78s var(--ease-cinematic) both; }
+.cw-card.fx-reboot { animation: cw-fx-reboot 0.75s var(--ease-cinematic) both; }
+.cw-card.fx-double { animation: cw-fx-double 0.78s var(--ease-cinematic) both; }
+.cw-card.fx-climax { animation: cw-fx-climax 0.72s var(--ease-cinematic) both; }
+.cw-card.fx-twist { animation: cw-fx-twist 0.82s var(--ease-cinematic) both; }
+
+@keyframes cw-fx-cut {
+  0% { clip-path: inset(0); }
+  28% { clip-path: inset(0 0 49%); transform: translateY(-7px); }
+  48% { clip-path: inset(51% 0 0); transform: translateY(7px); }
+  100% { clip-path: inset(0); transform: none; }
+}
+@keyframes cw-fx-interval {
+  0%, 100% { transform: scale(1); filter: none; }
+  32%, 58% { transform: scale(0.95); filter: brightness(0.55); }
+}
+@keyframes cw-fx-flashback {
+  0%, 100% { transform: none; opacity: 1; }
+  28% { transform: translateX(-26px) rotate(-6deg); opacity: 0.6; }
+  58% { transform: translateX(12px) rotate(2deg); opacity: 0.9; }
+}
+@keyframes cw-fx-crossover {
+  0%, 100% { transform: none; }
+  30% { transform: translateX(-18px) rotateY(-28deg); }
+  65% { transform: translateX(18px) rotateY(28deg); }
+}
+@keyframes cw-fx-reboot {
+  0%, 100% { transform: none; }
+  28% { transform: scale(0.9) rotate(-8deg); }
+  58% { transform: scale(1.03) rotate(6deg); }
+}
+@keyframes cw-fx-double {
+  0%, 100% { box-shadow: var(--shadow-card-sm); transform: none; }
+  40% { transform: scale(0.94); box-shadow: 28px -10px 0 rgba(248, 247, 244, 0.14), -28px 10px 0 rgba(248, 247, 244, 0.14); }
+}
+@keyframes cw-fx-climax {
+  0%, 100% { transform: none; }
+  25% { transform: scale(1.06); }
+  50% { transform: scale(0.86); }
+  75% { transform: scale(1.02); }
+}
+@keyframes cw-fx-twist {
+  0% { transform: rotate(0deg); }
+  65% { transform: rotate(366deg) scale(0.9); }
+  100% { transform: rotate(360deg) scale(1); }
+}

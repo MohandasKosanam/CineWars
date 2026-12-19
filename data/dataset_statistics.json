@@ -1,0 +1,74 @@
+{
+  "database_tables": {
+    "celebrities": 175,
+    "cards": 200,
+    "movies": 2428,
+    "movie_languages": 2466,
+    "movie_titles": 6844,
+    "movie_credits": 6189,
+    "dubbing_evidence": 57
+  },
+  "eligibility": {
+    "tamil_dub_evidence_review": 4,
+    "tamil_dub_unverified": 1147,
+    "telugu_dub_approved": 53,
+    "telugu_original": 1224
+  },
+  "celebrity_credit_coverage": 175,
+  "playable_celebrity_coverage": 175,
+  "replacement_card_coverage": [
+    [
+      "128",
+      "Rana Daggubati",
+      27,
+      20,
+      0,
+      7
+    ],
+    [
+      "129",
+      "Mohan Babu",
+      36,
+      35,
+      0,
+      1
+    ],
+    [
+      "130",
+      "Rajendra Prasad",
+      105,
+      101,
+      0,
+      4
+    ],
+    [
+      "131",
+      "Meka Srikanth",
+      93,
+      92,
+      1,
+      0
+    ],
+    [
+      "132",
+      "S. J. Suryah",
+      38,
+      7,
+      3,
+      28
+    ]
+  ],
+  "new_dub_evidence_approved": 22,
+  "blocked_namesake_rows": 31,
+  "additional_review_rows": 38,
+  "orphan_movies_removed": 35,
+  "filmography_credits_added": 144,
+  "playable_unique_celebrity_pairs": 3139,
+  "playable_movies_with_at_least_two_card_identities": 887,
+  "integrity_check": "ok",
+  "foreign_key_violations": 0,
+  "date_scope": "1997-01-01 through 2026-12-19, observed dates / source-reported year",
+  "validator_tests_passed": 16,
+  "playable_pair_coverage": 175,
+  "sql_seed_sqlite_compatibility_test": "passed; not run on PostgreSQL"
+}

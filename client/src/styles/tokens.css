@@ -1,0 +1,49 @@
+/* CineWars V2.0 — Core Design Tokens */
+:root {
+  /* Core minimalist monochrome system */
+  --bg-primary: #08090C;
+  --bg-secondary: #111216;
+  --bg-elevated: #18191E;
+  --bg-hover: #212229;
+
+  --text-primary: #F8F7F4;
+  --text-secondary: #9B9CA5;
+  --text-tertiary: #6B6C76;
+
+  --border-subtle: #2A2B31;
+  --border-strong: #3F4049;
+
+  /* Restrained star gold — tiny sparkles & key decorative highlights ONLY */
+  --star-gold: #E6C77D;
+
+  /* Functional status colors (restrained) */
+  --status-valid: #7CC7A4;
+  --status-warn: #E6C77D;
+  --status-danger: #DF7B7B;
+
+  /* Approved card-front category palette adapted for minimalism */
+  --cat-actor: #D0A673;
+  --cat-heroine: #DC999D;
+  --cat-director: #82B6B0;
+  --cat-music: #B0A4DA;
+  --cat-comedian: #E6BF6B;
+  --cat-support: #C3C6D0;
+  --cat-special: #E18D75;
+
+  /* Typography — self-hosted open-source fonts */
+  --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii & Shadows */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-card: 0 18px 42px rgba(0, 0, 0, 0.62), 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-card-sm: 0 8px 20px rgba(0, 0, 0, 0.45);
+  --shadow-panel: 0 24px 64px rgba(0, 0, 0, 0.72);
+
+  /* Motion */
+  --ease-cinematic: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snap: cubic-bezier(0.2, 0.9, 0.3, 1);
+}

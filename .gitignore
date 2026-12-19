@@ -1,0 +1,19 @@
+node_modules/
+.env
+.env.*
+!.env.example
+
+# Built output
+client/dist/
+server/dist/
+
+# Runtime database files
+database/*.sqlite3-wal
+database/*.sqlite3-shm
+database/*.sqlite3-journal
+
+# Agent / editor state
+.freebuff/
+.DS_Store
+Thumbs.db
+*.log

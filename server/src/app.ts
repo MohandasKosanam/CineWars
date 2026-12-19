@@ -96,6 +96,8 @@ app.use('/api', apiLimiter);
 
 const server = http.createServer(app);
 const io = new Server(server, {
+  // Same-origin path under /api so it works behind the Vercel /api/* rewrite
+  path: '/api/socket.io',
   cors: {
     origin: allowedOrigins,
     credentials: true,

@@ -5,6 +5,7 @@ let socketInstance: Socket | null = null;
 export function getSocket(): Socket {
   if (!socketInstance) {
     socketInstance = io('/', {
+      path: '/api/socket.io',
       autoConnect: true,
       transports: ['websocket', 'polling'],
       reconnection: true,

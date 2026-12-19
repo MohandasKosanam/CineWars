@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm install && npm --prefix server install && npm --prefix client install",
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "client/dist",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{client/dist/**,database/cinema_game.sqlite3,database/migrations/**,data/**}",
+      "maxDuration": 300
+    }
+  },
+  "rewrites": [
+    { "source": "/api", "destination": "/api/index" },
+    { "source": "/api/:path*", "destination": "/api/index" },
+    { "source": "/socket.io", "destination": "/api/index" },
+    { "source": "/socket.io/:path*", "destination": "/api/index" }
+  ]
+}

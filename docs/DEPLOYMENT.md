@@ -27,3 +27,15 @@ psql -v ON_ERROR_STOP=1 -d cinewars -f database/migrations/002_runtime_tables_po
 ```
 
 > Note: Run `postgresql_seed.sql` on a **new, empty** PostgreSQL database. It is transactional and non-destructive.
+
+## Vercel Deployment
+
+The repo includes `vercel.json` and `scripts/build_vercel_function.mjs`. The Vercel build serves the built React app as static files and runs the Express + Socket.IO server as one Node function (`api/index.js`) with WebSockets over Fluid compute.
+
+```bash
+npx vercel deploy --prod
+```
+
+- WebSocket and REST traffic goes to the function through rewrites (`/api/*`, `/socket.io/*`).
+- The bundled SQLite database is copied to a writable temp path at cold start.
+- Vercel limits: the free plan closes a WebSocket connection after 300 s (the client reconnects and reattaches the session automatically), and room state lives in the memory of one function instance. For long public games, run the single Node server on a host with a persistent process (above) or add shared room storage.

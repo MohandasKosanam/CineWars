@@ -1146,9 +1146,17 @@ export class GameRoom {
 
   private activateSpecialCard(player: PlayerRecord, cardIdx: number, card: CardDefinition): ActionResult {
     const power = card.power!;
-    // Check Flashback feasibility cleanly
-    if (power === 'flashback' && !this.previousCenterCard) {
-      return { ok: false, error: 'No previous center celebrity is available to restore yet.' };
+    // Check Flashback feasibility cleanly (never duplicate a card currently held in any player's hand!)
+    if (power === 'flashback') {
+      if (!this.previousCenterCard) {
+        return { ok: false, error: 'No previous center celebrity is available to restore yet.' };
+      }
+      const prevId = this.previousCenterCard.id;
+      const availableInPool =
+        this.deck.some((c) => c.id === prevId) || this.discardPile.some((c) => c.id === prevId);
+      if (!availableInPool) {
+        return { ok: false, error: 'The previous center celebrity is no longer available in the deck or discard pile.' };
+      }
     }
 
     // Remove card from hand and place in discard pile

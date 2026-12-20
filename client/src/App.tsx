@@ -6,6 +6,7 @@ import { cineHaptics } from './lib/haptics';
 import { loadPreferences, loadSession, savePreferences, saveSession } from './lib/preferences';
 import { startBackendReadinessProbe } from './lib/readinessProbe';
 import { forceReconnectSocket, getSocket } from './lib/socket';
+import { createAttachWatchdog, isCurrentAttachAttempt, isAttachedSocket } from './lib/sessionAttachment';
 import type {
   ActiveSession,
   CardDefinition,
@@ -71,6 +72,11 @@ export const App: React.FC = () => {
   const lastRevisionRef = useRef<{ roomCode: string; rev: number }>({ roomCode: '', rev: 0 });
   const awaitingHydrationRef = useRef<boolean>(Boolean(loadSession()));
   const attachSeqRef = useRef<number>(0);
+  const attachedSocketIdRef = useRef<string | null>(null);
+  const attachWatchdogRef = useRef<ReturnType<typeof createAttachWatchdog> | null>(null);
+  if (!attachWatchdogRef.current) {
+    attachWatchdogRef.current = createAttachWatchdog({ ackTimeoutMs: 6000, maxRetriesBeforeReconnect: 2 });
+  }
   const highRttStreakRef = useRef(0);
   const lowRttStreakRef = useRef(0);
   const connStateRef = useRef<ConnectionState>(connState);
@@ -167,6 +173,7 @@ export const App: React.FC = () => {
       if (
         lowRttStreakRef.current >= 2 &&
         connectedRef.current &&
+        isAttachedSocket(attachedSocketIdRef.current, getSocket().connected, getSocket().id) &&
         navigator.onLine !== false &&
         connStateRef.current !== 'offline'
       ) {
@@ -319,20 +326,57 @@ export const App: React.FC = () => {
   useEffect(() => {
     const socket = getSocket();
 
-    const attachIfPresent = (opts?: { silent?: boolean; force?: boolean }) => {
+    const attachIfPresent = (opts?: { silent?: boolean; force?: boolean; isRetry?: boolean }) => {
       const current = sessionRef.current ?? loadSession();
       if (!current) {
+        attachWatchdogRef.current?.reset();
         awaitingHydrationRef.current = false;
         return;
       }
-      if (replacedRef.current && !opts?.force) return;
+      if (replacedRef.current && !opts?.force) {
+        attachWatchdogRef.current?.reset();
+        return;
+      }
+      if (!opts?.isRetry) {
+        attachWatchdogRef.current?.reset();
+      }
       awaitingHydrationRef.current = true;
+      attachedSocketIdRef.current = null;
+      if (!socket.connected || !socket.id) {
+        // Socket is still connecting; onConnect will trigger session:attach once socket.id exists.
+        setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+        return;
+      }
+      const socketId = socket.id;
       const seq = ++attachSeqRef.current;
+      attachWatchdogRef.current?.arm(
+        () =>
+          isCurrentAttachAttempt(seq, attachSeqRef.current, socketId, socket.connected, socket.id) &&
+          !replacedRef.current &&
+          Boolean(sessionRef.current ?? loadSession()),
+        () => {
+          setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+          if (snapshotRef.current) {
+            setConnNotice('Connection confirmation timed out. Retrying…');
+          }
+          attachIfPresent({ silent: true, isRetry: true });
+        },
+        () => {
+          setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+          if (snapshotRef.current) {
+            setConnNotice('Refreshing connection — your game is kept on screen.');
+          }
+          forceReconnectSocket(true);
+        }
+      );
       socket.emit(
         'session:attach',
         { roomCode: current.roomCode, sessionToken: current.sessionToken },
         (res: { ok: boolean; snapshot?: PublicGameSnapshot; code?: string }) => {
+          if (!isCurrentAttachAttempt(seq, attachSeqRef.current, socketId, socket.connected, socket.id)) return;
+          attachWatchdogRef.current?.reset();
           if (res.ok && res.snapshot) {
+            attachedSocketIdRef.current = socketId;
             replacedRef.current = false;
             setConnNotice(null);
             setConnected(true);
@@ -375,6 +419,9 @@ export const App: React.FC = () => {
     attachRef.current = attachIfPresent;
 
     const onConnect = () => {
+      attachWatchdogRef.current?.reset();
+      attachSeqRef.current += 1;
+      attachedSocketIdRef.current = null;
       setConnected(true);
       const hasSession = Boolean(sessionRef.current ?? loadSession());
       if (navigator.onLine === false) setConnState('offline');
@@ -389,6 +436,9 @@ export const App: React.FC = () => {
       attachIfPresent();
     };
     const onDisconnect = () => {
+      attachWatchdogRef.current?.reset();
+      attachedSocketIdRef.current = null;
+      attachSeqRef.current += 1;
       setConnected(false);
       setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
       if (sessionRef.current ?? loadSession()) awaitingHydrationRef.current = true;
@@ -407,6 +457,7 @@ export const App: React.FC = () => {
       applySnapshot(snap, { hydrated: awaitingHydrationRef.current });
       if (
         connectedRef.current &&
+        isAttachedSocket(attachedSocketIdRef.current, socket.connected, socket.id) &&
         !replacedRef.current &&
         navigator.onLine !== false &&
         connStateRef.current !== 'online' &&
@@ -416,6 +467,9 @@ export const App: React.FC = () => {
       }
     };
     const onReplaced = () => {
+      attachWatchdogRef.current?.reset();
+      attachedSocketIdRef.current = null;
+      attachSeqRef.current += 1;
       // Keep session, snapshot and current screen. The player can take the seat back manually.
       replacedRef.current = true;
       setConnected(false);
@@ -479,6 +533,7 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      attachWatchdogRef.current?.reset();
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
@@ -538,6 +593,9 @@ export const App: React.FC = () => {
                 void pullLatestState({ forceFull: false, hydrate: false });
               }
             } else if (res?.code === 'SESSION_REPLACED') {
+              attachWatchdogRef.current?.reset();
+              attachedSocketIdRef.current = null;
+              attachSeqRef.current += 1;
               replacedRef.current = true;
               setConnected(false);
               setConnState('reconnecting');
@@ -623,6 +681,7 @@ export const App: React.FC = () => {
   const attachSession = (next: ActiveSession, initialSnap?: PublicGameSnapshot) => {
     saveSession(next);
     setSession(next);
+    sessionRef.current = next;
     setFreshEffect(null);
     setConnNotice(null);
     replacedRef.current = false;
@@ -633,13 +692,40 @@ export const App: React.FC = () => {
       window.history.replaceState({}, '', window.location.pathname);
     }
     const socket = getSocket();
+    attachWatchdogRef.current?.reset();
+    attachedSocketIdRef.current = null;
+    setConnState('reconnecting');
     awaitingHydrationRef.current = true;
+    if (!socket.connected || !socket.id) {
+      // Wait for onConnect to attach with a live socket.id instead of emitting a doomed attach.
+      return;
+    }
+    const socketId = socket.id;
     const seq = ++attachSeqRef.current;
+    attachWatchdogRef.current?.arm(
+      () =>
+        isCurrentAttachAttempt(seq, attachSeqRef.current, socketId, socket.connected, socket.id) &&
+        !replacedRef.current &&
+        Boolean(sessionRef.current ?? loadSession()),
+      () => {
+        setConnState('reconnecting');
+        setConnNotice('Connection confirmation timed out. Retrying…');
+        attachRef.current?.({ silent: true, force: true });
+      },
+      () => {
+        setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+        setConnNotice('Refreshing connection — your game is kept on screen.');
+        forceReconnectSocket(true);
+      }
+    );
     socket.emit(
       'session:attach',
       { roomCode: next.roomCode, sessionToken: next.sessionToken },
       (res: { ok: boolean; snapshot?: PublicGameSnapshot; code?: string; error?: string }) => {
+        if (!isCurrentAttachAttempt(seq, attachSeqRef.current, socketId, socket.connected, socket.id)) return;
+        attachWatchdogRef.current?.reset();
         if (res.ok && res.snapshot) {
+          attachedSocketIdRef.current = socketId;
           applySnapshot(res.snapshot, { hydrated: true });
           setConnected(true);
           setConnState('online');
@@ -812,10 +898,11 @@ export const App: React.FC = () => {
         setActionError(msg);
         return { ok: false, error: msg } as T;
       }
-      if (connStateRef.current === 'reconnecting') {
+      if (connStateRef.current === 'reconnecting' || !isAttachedSocket(attachedSocketIdRef.current, getSocket().connected, getSocket().id)) {
         // Prevent unsafe duplicate submissions while the connection/state is restoring.
         const msg = 'Connection is restoring — action paused. Please wait…';
         setActionError(msg);
+        setConnState('reconnecting');
         return { ok: false, error: msg } as T;
       }
 
@@ -891,6 +978,9 @@ export const App: React.FC = () => {
   // Temporary exit: keeps seat, hand, XClass state & session token so Resume Game restores everything!
   const handleTempExit = () => {
     setShowExitConfirm(false);
+    attachWatchdogRef.current?.reset();
+    attachedSocketIdRef.current = null;
+    attachSeqRef.current += 1;
     const cur = sessionRef.current;
     if (cur) {
       void fetch(`/api/rooms/${encodeURIComponent(cur.roomCode)}/temp-exit`, {
@@ -911,6 +1001,9 @@ export const App: React.FC = () => {
   // Permanent departure: returns cards to deck, frees seat, clears session token
   const handlePermanentLeave = () => {
     setShowExitConfirm(false);
+    attachWatchdogRef.current?.reset();
+    attachedSocketIdRef.current = null;
+    attachSeqRef.current += 1;
     const cur = sessionRef.current;
     if (cur?.roomCode) clearSeenEffects(cur.roomCode);
     if (cur) {

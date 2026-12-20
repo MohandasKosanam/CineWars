@@ -163,7 +163,54 @@ test('200-card strict conservation invariant across all player counts (2–6)', 
   }
 });
 
-test('Special cards preserve exact 200-card conservation without leaks or duplicates', () => {
+test('Flashback does not duplicate previousCenterCard when a player holds it after reshuffle', () => {
+  const { db, cleanup } = createTempDb();
+  const { room, ids } = createRoomWithPlayers(db, 2, { startingHandSize: 7 });
+  room.startGame(ids[0]);
+  try {
+    const intern = room as unknown as {
+      deck: CardDefinition[];
+      discardPile: CardDefinition[];
+      centerCard: CardDefinition | null;
+      previousCenterCard: CardDefinition | null;
+      players: typeof room.players;
+      activePlayerId: string;
+    };
+    const deckCards = loadMasterDeck();
+    const fbCard = deckCards.find((c) => c.power === 'flashback')!;
+    const heldPrev = deckCards.find((c) => c.type === 'celebrity' && c.id !== intern.centerCard?.id)!;
+    const p1 = intern.players[0];
+    const p2Rec = intern.players[1];
+    const moveCardTo = (id: string, dest: CardDefinition[]) => {
+      for (const pool of [intern.deck, intern.discardPile, p1.hand, p2Rec.hand]) {
+        const idx = pool.findIndex((c) => c.id === id);
+        if (idx !== -1) {
+          dest.push(pool.splice(idx, 1)[0]);
+          return;
+        }
+      }
+    };
+    moveCardTo(fbCard.id, p1.hand);
+    moveCardTo(heldPrev.id, p2Rec.hand);
+    intern.previousCenterCard = heldPrev;
+    intern.activePlayerId = p1.id;
+
+    const totalCards = (snap: ReturnType<typeof room.getSnapshotForPlayer>) =>
+      snap.deckCount + snap.discardCount + (snap.centerCard ? 1 : 0) + snap.players.reduce((s, p) => s + p.cardCount, 0);
+
+    const blocked = room.playCard(p1.id, fbCard.id);
+    assert.equal(blocked.ok, false);
+    assert.ok(!blocked.error?.includes(p2Rec.name), 'must not leak which player holds the card');
+    assert.equal(totalCards(room.getSnapshotForPlayer(p1.id)), 200);
+    assert.equal(p1.hand.some((c) => c.id === fbCard.id), true, 'Flashback card must stay in hand when unusable');
+    assert.equal(p2Rec.hand.some((c) => c.id === heldPrev.id), true, 'opponent card must remain untouched');
+  } finally {
+    room.dispose();
+    cleanup();
+  }
+});
+
+test('Special cards preserve exact 200-card conservation without leaks or duplicates (all powers)', () => {
   const { db, cleanup } = createTempDb();
   const { room, ids } = createRoomWithPlayers(db, 4);
   try {

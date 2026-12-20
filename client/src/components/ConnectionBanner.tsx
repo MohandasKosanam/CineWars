@@ -12,9 +12,9 @@ export function formatPresenceLabel(state?: ConnectionState, connected?: boolean
     case 'reconnecting':
       return 'Reconnecting';
     case 'offline':
-      return 'Offline';
+      return 'Temporarily offline';
     case 'left':
-      return 'Left';
+      return 'Departed permanently';
   }
 }
 
@@ -60,7 +60,9 @@ export const ConnectionStatusPill: React.FC<ConnectionStatusPillProps> = ({
           : 'Unstable'
         : connState === 'reconnecting'
           ? 'Reconnecting…'
-          : 'Offline';
+          : connState === 'offline'
+            ? 'Temporarily offline'
+            : 'Departed permanently';
 
   const canRetry = (connState === 'offline' || connState === 'reconnecting') && onRetry;
 
@@ -87,7 +89,7 @@ export const ConnectionStatusPill: React.FC<ConnectionStatusPillProps> = ({
             background: presenceColor(connState),
           }}
         />
-        {connState === 'offline' ? <WifiOff size={11} /> : connState === 'online' && !compact ? <Wifi size={11} /> : null}
+        {connState === 'offline' || connState === 'left' ? <WifiOff size={11} /> : connState === 'online' && !compact ? <Wifi size={11} /> : null}
         <span>{label}</span>
       </span>
       {canRetry && (

@@ -25,9 +25,11 @@ import {
 import { normalizeTitle, validateMovieConnection } from '../validation/movieValidator.js';
 import {
   DEFAULT_XCLASS_SETTINGS,
+  DIFFICULTY_TIMER_SECONDS,
   type ActionResult,
   type CardDefinition,
   type ConnectionState,
+  type DifficultyPreset,
   type GameEvent,
   type GamePhase,
   type PartyHistoryEntry,
@@ -54,6 +56,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxPlayers: 6,
   startingHandSize: 7,
   turnTimerSeconds: 45,
+  difficulty: 'balanced',
   challengeWindowSeconds: 15,
   gameMode: 'classic',
   gameLevel: 'classic',
@@ -151,10 +154,32 @@ export class GameRoom {
       input?.startingHandSize && allowedHands.includes(input.startingHandSize)
         ? input.startingHandSize
         : DEFAULT_ROOM_SETTINGS.startingHandSize;
-    const turnTimerSeconds =
+    const requestedTimer =
       input?.turnTimerSeconds && allowedTimers.includes(input.turnTimerSeconds)
         ? input.turnTimerSeconds
-        : DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
+        : undefined;
+    const rawDifficulty = input?.difficulty;
+    let difficulty: DifficultyPreset;
+    let turnTimerSeconds: number;
+    if (rawDifficulty === 'custom') {
+      difficulty = 'custom';
+      turnTimerSeconds = requestedTimer ?? DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
+    } else if (rawDifficulty === 'easy' || rawDifficulty === 'balanced' || rawDifficulty === 'hard') {
+      const presetTimer = DIFFICULTY_TIMER_SECONDS[rawDifficulty];
+      if (requestedTimer === undefined || requestedTimer === presetTimer) {
+        difficulty = rawDifficulty;
+        turnTimerSeconds = presetTimer;
+      } else {
+        // Host customized the timer after choosing a preset.
+        difficulty = 'custom';
+        turnTimerSeconds = requestedTimer;
+      }
+    } else {
+      // Legacy rooms without a difficulty field: infer from the timer.
+      turnTimerSeconds = requestedTimer ?? DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
+      difficulty =
+        turnTimerSeconds === 90 ? 'easy' : turnTimerSeconds === 45 ? 'balanced' : turnTimerSeconds === 30 ? 'hard' : 'custom';
+    }
     const challengeWindowSeconds =
       input?.challengeWindowSeconds && allowedChallenge.includes(input.challengeWindowSeconds)
         ? input.challengeWindowSeconds
@@ -171,6 +196,7 @@ export class GameRoom {
       maxPlayers,
       startingHandSize,
       turnTimerSeconds,
+      difficulty,
       challengeWindowSeconds,
       gameMode,
       gameLevel,
@@ -204,6 +230,32 @@ export class GameRoom {
 
   public dispose(): void {
     this.clearTimer();
+  }
+
+  /**
+   * Re-arm the local deadline timer from persisted state (single-node durable mode).
+   * Used after hydration/restart so deadlines always fire from the authoritative deadlineAt.
+   */
+  public armTimerFromDeadline(now = Date.now()): void {
+    if (this.activeTimer) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+    if (this.disableLocalTimers || this.deadlineAt === null) return;
+    if (this.phase === 'lobby' || this.phase === 'finished') return;
+    const remaining = this.deadlineAt - now;
+    if (remaining <= 0) {
+      this.activeTimer = setTimeout(() => {
+        this.activeTimer = null;
+        this.advanceIfExpired();
+      }, 0);
+    } else {
+      this.activeTimer = setTimeout(() => {
+        this.activeTimer = null;
+        if (!this.advanceIfExpired()) this.armTimerFromDeadline();
+      }, Math.min(remaining, 2_147_000_000));
+    }
+    this.activeTimer.unref?.();
   }
 
   private pushEvent(
@@ -379,8 +431,8 @@ export class GameRoom {
       return 'online';
     }
     const since = p.disconnectedAt ?? p.lastSeenAt;
-    // 12-second grace window avoids flickering offline badges during Wi-Fi <-> mobile data handoff
-    return now - since < 12_000 ? 'reconnecting' : 'offline';
+    // Long grace window avoids marking a mobile network handoff as offline too early.
+    return now - since < CONFIG.presenceReconnectGraceMs ? 'reconnecting' : 'offline';
   }
 
   public recordHeartbeat(playerId: string, rttMs?: number | null): ActionResult {
@@ -412,13 +464,78 @@ export class GameRoom {
   }
 
   /**
+   * Attach a new socket connection lease. A newer connection always takes ownership
+   * of the seat; a stale socket can no longer mark the player offline.
+   */
+  public attachConnection(
+    playerId: string,
+    connectionId: string,
+    instanceId?: string | null,
+    opts?: { emit?: boolean }
+  ): boolean {
+    const p = this.findPlayer(playerId);
+    if (!p || p.permanentlyLeft) return false;
+    const wasDisconnected = !p.connected;
+    const previousConnection = p.connectionId ?? null;
+    p.connectionId = connectionId;
+    p.connectionInstanceId = instanceId ?? null;
+    p.socketId = null; // local socket mapping lives in the server process
+    p.connected = true;
+    p.lastSeenAt = Date.now();
+    p.disconnectedAt = null;
+    const changed = wasDisconnected || previousConnection !== connectionId;
+    if (wasDisconnected) {
+      this.pushEvent('player_reconnected', `${p.name} reconnected.`, {
+        actorId: p.id,
+        actorName: p.name,
+      });
+    }
+    if (changed) {
+      if (opts?.emit === false) this.bumpRevision();
+      else this.emit();
+    } else {
+      this.touch();
+    }
+    return changed;
+  }
+
+  /**
+   * Confirm a socket disconnect only if the lease still owns the connection.
+   * Does NOT reassign host or resolve pending votes (temporary disconnect is not departure).
+   */
+  public detachConnection(playerId: string, connectionId: string): boolean {
+    const p = this.findPlayer(playerId);
+    if (!p || p.permanentlyLeft) return false;
+    if (p.connectionId !== connectionId) return false;
+    const wasConnected = p.connected;
+    p.connectionId = null;
+    p.connectionInstanceId = null;
+    p.socketId = null;
+    p.connected = false;
+    p.disconnectedAt = Date.now();
+    p.lastSeenAt = Date.now();
+    if (wasConnected) {
+      this.pushEvent('player_left', `${p.name} connection lost (seat held for rejoin).`, {
+        actorId: p.id,
+        actorName: p.name,
+      });
+      this.emit();
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Temporary exit: marks player as disconnected/recoverable while preserving
    * exact seat, hand, XClass keys, cooldowns, and active match state.
+   * Host role stays with the host until a permanent departure.
    */
   public tempExitPlayer(playerId: string): ActionResult {
     const p = this.findPlayer(playerId);
     if (!p || p.permanentlyLeft) return { ok: true };
     p.socketId = null;
+    p.connectionId = null;
+    p.connectionInstanceId = null;
     p.connected = false;
     p.disconnectedAt = Date.now();
     p.lastSeenAt = Date.now();
@@ -426,17 +543,21 @@ export class GameRoom {
       actorId: p.id,
       actorName: p.name,
     });
-    if (p.isHost && (this.phase === 'lobby' || this.phase === 'finished')) {
-      this.reassignHostIfNeeded(p.id);
-    }
     this.emit();
     return { ok: true };
   }
 
+  /** Legacy direct socket helper (used by unit tests). Production sockets use attachConnection/detachConnection. */
   public setPlayerSocket(
     playerId: string,
     socketId: string | null,
-    opts?: { emit?: boolean }
+    opts?: {
+      emit?: boolean;
+      connectionId?: string | null;
+      connectionInstanceId?: string | null;
+      resolveVotes?: boolean;
+      reassignHost?: boolean;
+    }
   ): void {
     const p = this.findPlayer(playerId);
     if (!p || p.permanentlyLeft) return;
@@ -445,9 +566,15 @@ export class GameRoom {
     p.connected = socketId !== null;
     p.lastSeenAt = Date.now();
     if (p.connected) {
+      p.connectionId = opts?.connectionId ?? socketId;
+      if (opts?.connectionInstanceId !== undefined) p.connectionInstanceId = opts.connectionInstanceId;
       p.disconnectedAt = null;
-    } else if (!p.disconnectedAt) {
-      p.disconnectedAt = Date.now();
+    } else {
+      p.connectionId = null;
+      p.connectionInstanceId = null;
+      if (!p.disconnectedAt) {
+        p.disconnectedAt = Date.now();
+      }
     }
     if (p.connected && wasDisconnected) {
       this.pushEvent('player_reconnected', `${p.name} reconnected.`, {
@@ -460,17 +587,19 @@ export class GameRoom {
         actorName: p.name,
       });
       // Reassign host if needed in lobby or post-match screen
-      if (p.isHost && (this.phase === 'lobby' || this.phase === 'finished')) {
+      if (opts?.reassignHost !== false && p.isHost && (this.phase === 'lobby' || this.phase === 'finished')) {
         this.reassignHostIfNeeded(p.id);
       }
       // Re-evaluate manual verification or party confirmation if all remaining connected voters have voted
-      if (this.phase === 'manual_verification' && this.pendingSubmission) {
-        this.tryResolveManualVerificationIfAllVoted();
-        return;
-      }
-      if (this.phase === 'party_intermission' && this.activePartyOffer?.state === 'confirming') {
-        this.tryResolvePartyVotesIfDecided(false);
-        return;
+      if (opts?.resolveVotes !== false) {
+        if (this.phase === 'manual_verification' && this.pendingSubmission) {
+          this.tryResolveManualVerificationIfAllVoted();
+          return;
+        }
+        if (this.phase === 'party_intermission' && this.activePartyOffer?.state === 'confirming') {
+          this.tryResolvePartyVotesIfDecided(false);
+          return;
+        }
       }
     }
     if (opts?.emit === false) return;
@@ -585,7 +714,32 @@ export class GameRoom {
     const p = this.findPlayer(playerId);
     if (!p || !p.isHost) return { ok: false, error: 'Only the host can change room settings.' };
     if (this.phase !== 'lobby') return { ok: false, error: 'Settings can only be changed in the lobby.' };
-    const next = this.normalizeSettings({ ...this.settings, ...rawSettings });
+    const patch = rawSettings ?? {};
+    const merged: Partial<RoomSettings> = { ...this.settings, ...patch };
+    if (
+      (patch.difficulty === 'easy' || patch.difficulty === 'balanced' || patch.difficulty === 'hard') &&
+      patch.turnTimerSeconds === undefined
+    ) {
+      // Selecting a preset sets the matching timer.
+      merged.turnTimerSeconds = DIFFICULTY_TIMER_SECONDS[patch.difficulty];
+    }
+    if (
+      patch.turnTimerSeconds !== undefined &&
+      patch.difficulty === undefined &&
+      this.settings.difficulty !== 'custom'
+    ) {
+      // Changing only the timer customizes the preset unless it equals the preset timer.
+      const presetTimer = DIFFICULTY_TIMER_SECONDS[this.settings.difficulty];
+      merged.difficulty = patch.turnTimerSeconds === presetTimer ? this.settings.difficulty : 'custom';
+    }
+    if (
+      (patch.difficulty === 'easy' || patch.difficulty === 'balanced' || patch.difficulty === 'hard') &&
+      patch.turnTimerSeconds !== undefined &&
+      patch.turnTimerSeconds !== DIFFICULTY_TIMER_SECONDS[patch.difficulty]
+    ) {
+      merged.difficulty = 'custom';
+    }
+    const next = this.normalizeSettings(merged);
     if (next.maxPlayers < this.players.length) {
       return { ok: false, error: 'Max players cannot be less than current players in room.' };
     }
@@ -2730,6 +2884,7 @@ export class GameRoom {
     room.pendingPrevPlayerId = state.pendingPrevPlayerId ?? null;
     room.disableLocalTimers = Boolean(opts?.disableLocalTimers);
     if (opts?.persistenceInfo) room.persistenceInfo = opts.persistenceInfo;
+    if (!room.disableLocalTimers && room.deadlineAt !== null) room.armTimerFromDeadline();
     return room;
   }
 

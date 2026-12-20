@@ -11,13 +11,14 @@ import { z } from 'zod';
 import crypto from 'node:crypto';
 import { CONFIG } from './config.js';
 import { MovieDatabase } from './db/movieDb.js';
-import { closePostgresPool } from './db/postgres.js';
+import { closePostgresPool, getPostgresPool } from './db/postgres.js';
 import { createRoomStoreFromEnv } from './db/roomStore.js';
 import { XClassDatabase } from './db/xclassDb.js';
 import { getDeckStats, getDeckWithOverrides, savePortraitOverride } from './game/deck.js';
 import type { GameRoom } from './game/gameEngine.js';
 import { RoomManager } from './game/roomManager.js';
 import { sanitizeRoomCode } from './game/sanitizer.js';
+import { logEvent } from './lib/logger.js';
 import { DEFAULT_XCLASS_SETTINGS, type ActionResult, type RoomSettings, type XClassSettings } from './types.js';
 
 const INSTANCE_ID = `cw_${crypto.randomBytes(4).toString('hex')}`;
@@ -60,14 +61,32 @@ app.use(
   })
 );
 
-const allowedOrigins =
-  CONFIG.env === 'production'
-    ? [CONFIG.clientOrigin]
-    : [CONFIG.clientOrigin, 'http://localhost:5173', 'http://localhost:3001', 'http://127.0.0.1:5173', 'http://127.0.0.1:3001'];
+function isAllowedOrigin(origin?: string): boolean {
+  if (!origin) return true; // same-origin requests and server-to-server health checks
+  if (CONFIG.clientOrigins.includes(origin)) return true;
+  try {
+    const u = new URL(origin);
+    if (CONFIG.env !== 'production' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+    if (process.env.ALLOW_VERCEL_PREVIEWS !== '0' && u.protocol === 'https:' && u.hostname.endsWith('.vercel.app')) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+const corsOrigin = (
+  origin: string | undefined,
+  cb: (err: Error | null, allow?: boolean) => void
+): void => {
+  if (isAllowedOrigin(origin)) cb(null, true);
+  else cb(new Error('Origin not allowed by CineWars CORS policy.'));
+};
 
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: corsOrigin,
     credentials: true,
   })
 );
@@ -107,11 +126,17 @@ const io = new Server(server, {
   // Same-origin path under /api so it works behind the Vercel /api/* rewrite
   path: '/api/socket.io',
   cors: {
-    origin: allowedOrigins,
+    origin: corsOrigin,
     credentials: true,
   },
-  pingInterval: 15_000,
-  pingTimeout: 20_000,
+  // Long-lived WebSocket first; polling remains available as a fallback.
+  transports: ['websocket', 'polling'],
+  pingInterval: 20_000,
+  pingTimeout: 30_000,
+  connectionStateRecovery: {
+    maxDisconnectionDuration: 60_000,
+    skipMiddlewares: true,
+  },
 });
 
 // Local socket registry (survives fresh room hydration from shared Redis store)
@@ -150,8 +175,11 @@ function broadcastRoomSnapshot(room: GameRoom, excludePlayerId?: string): void {
 
 const roomManager = new RoomManager(movieDb, broadcastRoomSnapshot, xclassDb, roomStore);
 
-// Map socket.id -> { roomCode, playerId, sessionToken }
-const socketBindings = new Map<string, { roomCode: string; playerId: string; sessionToken: string }>();
+// Map socket.id -> { roomCode, playerId, sessionToken, connectionId }
+const socketBindings = new Map<
+  string,
+  { roomCode: string; playerId: string; sessionToken: string; connectionId: string }
+>();
 
 // Per-room recovery-PIN failure tracker to deter brute forcing 4-char recovery codes
 const recoveryFailures = new Map<string, { count: number; lockedUntil: number }>();
@@ -212,6 +240,7 @@ const RoomSettingsSchema = z
     maxPlayers: z.number().int().min(2).max(6).optional(),
     startingHandSize: z.union([z.literal(5), z.literal(7), z.literal(10)]).optional(),
     turnTimerSeconds: z.union([z.literal(30), z.literal(45), z.literal(60), z.literal(90)]).optional(),
+    difficulty: z.enum(['easy', 'balanced', 'hard', 'custom']).optional(),
     challengeWindowSeconds: z.union([z.literal(10), z.literal(15), z.literal(20)]).optional(),
     gameMode: z.enum(['classic', 'quick']).optional(),
     gameLevel: z.enum(['classic', 'xclass']).optional(),
@@ -239,10 +268,58 @@ app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     service: 'CineWars Authoritative Server',
-    version: '2.1.0',
+    version: '2.2.0',
     instanceId: INSTANCE_ID,
+    singleInstance: CONFIG.singleInstance,
     persistence: roomManager.getPersistenceInfo(),
     activeRooms,
+    serverTime: Date.now(),
+  });
+});
+
+// Readiness check distinguishing movie catalog, XClass catalog, and primary DB connectivity
+app.get('/api/ready', async (_req, res) => {
+  const persistence = roomManager.getPersistenceInfo();
+  let movieOk = false;
+  let xclassOk = false;
+  try {
+    movieOk = movieDb.getDatabaseStats().movies > 0;
+  } catch (err) {
+    logEvent('error', 'ready_movie_db_failed', { instanceId: INSTANCE_ID, err: String(err) });
+  }
+  try {
+    xclassOk = xclassDb.getStats().total >= 950;
+  } catch (err) {
+    logEvent('error', 'ready_xclass_db_failed', { instanceId: INSTANCE_ID, err: String(err) });
+  }
+
+  let dbCheck: { ok: boolean; latencyMs?: number; backend: string; persistent: boolean } = {
+    ok: true,
+    backend: persistence.backend,
+    persistent: persistence.persistent,
+  };
+  const pool = getPostgresPool();
+  if (pool) {
+    const t0 = Date.now();
+    try {
+      await pool.query('SELECT 1');
+      dbCheck = { ok: true, latencyMs: Date.now() - t0, backend: 'neon-postgres', persistent: true };
+    } catch (err) {
+      logEvent('error', 'ready_postgres_failed', { instanceId: INSTANCE_ID, err: err instanceof Error ? err.message : 'ping failed' });
+      dbCheck = { ok: false, latencyMs: Date.now() - t0, backend: 'neon-postgres', persistent: true };
+    }
+  }
+
+  const ready = movieOk && xclassOk && dbCheck.ok;
+  res.status(ready ? 200 : 503).json({
+    ok: ready,
+    instanceId: INSTANCE_ID,
+    singleInstance: CONFIG.singleInstance,
+    checks: {
+      movieDb: movieOk,
+      xclassDb: xclassOk,
+      roomStore: dbCheck,
+    },
     serverTime: Date.now(),
   });
 });
@@ -532,6 +609,7 @@ app.post('/api/rooms/:code/heartbeat', async (req, res) => {
       room.recordHeartbeat(player.id, rttMs);
       return { ok: true as const, revision: room.stateRevision, serverTime: Date.now() };
     });
+    void roomManager.touchRoomAsync(req.params.code);
     if (!outcome.found) {
       res.status(404).json({ ok: false, code: 'ROOM_NOT_FOUND', error: 'Room not found or expired.' });
       return;
@@ -770,6 +848,7 @@ io.on('connection', (socket) => {
         return;
       }
       try {
+        const connectionId = crypto.randomBytes(12).toString('hex');
         const outcome = await roomManager.mutateRoomAsync(
           code,
           (room) => {
@@ -785,26 +864,40 @@ io.on('connection', (socket) => {
               }
             }
             const prev = socketBindings.get(socket.id);
-            if (prev && prev.roomCode !== room.code) {
+            if (prev && (prev.roomCode !== room.code || prev.playerId !== player.id)) {
               socket.leave(prev.roomCode);
               trackLocalSocket(prev.roomCode, prev.playerId, null);
             }
-            socketBindings.set(socket.id, { roomCode: room.code, playerId: player.id, sessionToken: token });
+            socketBindings.set(socket.id, {
+              roomCode: room.code,
+              playerId: player.id,
+              sessionToken: token,
+              connectionId,
+            });
             trackLocalSocket(room.code, player.id, socket.id);
             socket.join(room.code);
-            room.setPlayerSocket(player.id, socket.id, { emit: false });
+            room.attachConnection(player.id, connectionId, INSTANCE_ID, { emit: false });
             return player.id;
           },
           { emitLocal: false }
         );
         if (!outcome.found) {
+          logEvent('warn', 'session_attach_failed', { instanceId: INSTANCE_ID, roomCode: code, code: 'ROOM_NOT_FOUND' });
           cb?.({ ok: false, error: 'Room not found or expired.', code: 'ROOM_NOT_FOUND' });
           return;
         }
         if (!outcome.result) {
+          logEvent('warn', 'session_attach_failed', { instanceId: INSTANCE_ID, roomCode: code, code: 'UNAUTHORIZED' });
           cb?.({ ok: false, error: 'Invalid or expired player session.', code: 'UNAUTHORIZED' });
           return;
         }
+        logEvent('info', 'session_attached', {
+          instanceId: INSTANCE_ID,
+          roomCode: code,
+          playerId: outcome.result,
+          connectionId,
+          revision: outcome.room.stateRevision,
+        });
         broadcastRoomSnapshot(outcome.room, outcome.result);
         cb?.({
           ok: true,
@@ -812,6 +905,8 @@ io.on('connection', (socket) => {
           snapshot: outcome.room.getSnapshotForPlayer(outcome.result),
         });
       } catch {
+        // Roll back a half-created binding on error.
+        if (socketBindings.get(socket.id)?.connectionId === undefined) socketBindings.delete(socket.id);
         cb?.({ ok: false, error: 'Temporary reconnection error. Retrying…', code: 'STORE_UNAVAILABLE' });
       }
     }
@@ -840,6 +935,9 @@ io.on('connection', (socket) => {
         const outcome = await roomManager.mutateRoomAsync(binding.roomCode, (room) => {
           const player = room.authenticatePlayer(binding.sessionToken);
           if (!player) return { ok: false, error: 'Session expired.', code: 'UNAUTHORIZED' } as DispatchResult;
+          if (player.connectionId && player.connectionId !== binding.connectionId) {
+            return { ok: false, error: 'This seat was resumed on another connection.', code: 'SESSION_REPLACED' } as DispatchResult;
+          }
           return executeGameAction(room, player.id, actionName, rawPayload, actionId);
         });
         if (!outcome.found) {
@@ -858,30 +956,45 @@ io.on('connection', (socket) => {
   }
 
   // Heartbeat with RTT monitoring (updates presence cleanly without flooding snapshots)
-  socket.on('player:heartbeat', async (payload: { rttMs?: number } | undefined, cb?: (res: { ok: boolean; serverTime: number; revision?: number }) => void) => {
-    const binding = getBoundBinding(socket);
-    if (!binding) {
-      cb?.({ ok: true, serverTime: Date.now() });
-      return;
-    }
-    try {
-      const outcome = await roomManager.mutateRoomAsync(binding.roomCode, (room) => {
-        const player = room.authenticatePlayer(binding.sessionToken);
-        if (player) {
-          trackLocalSocket(room.code, player.id, socket.id);
-          room.recordHeartbeat(player.id, typeof payload?.rttMs === 'number' ? payload.rttMs : null);
+  socket.on(
+    'player:heartbeat',
+    async (
+      payload: { rttMs?: number } | undefined,
+      cb?: (res: { ok: boolean; serverTime: number; revision?: number; code?: string }) => void
+    ) => {
+      const binding = getBoundBinding(socket);
+      if (!binding) {
+        // Tell the client to re-attach its authenticated session instead of assuming it is healthy.
+        cb?.({ ok: false, code: 'NOT_CONNECTED', serverTime: Date.now() });
+        return;
+      }
+      try {
+        let leaseOk = false;
+        const outcome = await roomManager.mutateRoomAsync(binding.roomCode, (room) => {
+          const player = room.authenticatePlayer(binding.sessionToken);
+          if (player && player.connectionId && player.connectionId === binding.connectionId) {
+            leaseOk = true;
+            trackLocalSocket(room.code, player.id, socket.id);
+            const rtt = typeof payload?.rttMs === 'number' && Number.isFinite(payload.rttMs) ? payload.rttMs : null;
+            room.recordHeartbeat(player.id, rtt);
+          }
+          return room.stateRevision;
+        });
+        if (outcome.found) void roomManager.touchRoomAsync(binding.roomCode);
+        if (!outcome.found) {
+          cb?.({ ok: false, code: 'ROOM_NOT_FOUND', serverTime: Date.now() });
+          return;
         }
-        return room.stateRevision;
-      });
-      cb?.({
-        ok: true,
-        serverTime: Date.now(),
-        ...(outcome.found ? { revision: outcome.result } : {}),
-      });
-    } catch {
-      cb?.({ ok: false, serverTime: Date.now() });
+        if (!leaseOk) {
+          cb?.({ ok: false, code: 'NOT_CONNECTED', serverTime: Date.now() });
+          return;
+        }
+        cb?.({ ok: true, serverTime: Date.now(), revision: outcome.result });
+      } catch {
+        cb?.({ ok: false, code: 'STORE_UNAVAILABLE', serverTime: Date.now() });
+      }
     }
-  });
+  );
 
   bindAction('player:updateProfile');
   bindAction('lobby:toggleReady');
@@ -909,24 +1022,34 @@ io.on('connection', (socket) => {
   bindAction('xclass:vote');
   bindAction('xclass:skipOffer');
 
-  socket.on('disconnect', () => {
+  socket.on('disconnect', (reason) => {
     socketRateBuckets.delete(socket.id);
     const binding = socketBindings.get(socket.id);
     if (!binding) return;
     socketBindings.delete(socket.id);
-    // Ignore stale socket disconnects if player already reattached on a newer socket
+    logEvent('info', 'socket_disconnected', {
+      instanceId: INSTANCE_ID,
+      roomCode: binding.roomCode,
+      playerId: binding.playerId,
+      connectionId: binding.connectionId,
+      reason,
+    });
+    // Ignore stale socket disconnects if player already reattached on a newer socket.
     const activeLocal = roomSockets.get(binding.roomCode)?.get(binding.playerId);
-    if (activeLocal === socket.id) {
-      trackLocalSocket(binding.roomCode, binding.playerId, null);
-    } else {
-      return;
-    }
-    void roomManager.mutateRoomAsync(binding.roomCode, (room) => {
-      const player = room.authenticatePlayer(binding.sessionToken);
-      if (player) {
-        room.setPlayerSocket(player.id, null);
-      }
-    }).catch(() => {});
+    if (activeLocal !== socket.id) return;
+    trackLocalSocket(binding.roomCode, binding.playerId, null);
+    // Short confirmation grace absorbs tab switches/network blips. The persisted
+    // connectionId lease prevents a stale disconnect from touching a newer socket.
+    const confirmTimer = setTimeout(() => {
+      void roomManager
+        .mutateRoomAsync(binding.roomCode, (room) => {
+          const player = room.authenticatePlayer(binding.sessionToken);
+          if (!player) return;
+          room.detachConnection(player.id, binding.connectionId);
+        })
+        .catch((err) => console.error('[socket] disconnect confirm failed:', err));
+    }, CONFIG.disconnectConfirmMs);
+    confirmTimer.unref?.();
   });
 });
 

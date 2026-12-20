@@ -1,0 +1,31 @@
+# Render Blueprint — CineWars Persistent Multiplayer Backend (CW-007 / CW-008)
+# Frontend remains on Vercel (https://cinewarstfi.vercel.app) with VITE_API_BASE_URL
+# pointing at this long-running Node.js service.
+services:
+  - type: web
+    name: cinewars-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm --prefix server install && npm --prefix server run build
+    startCommand: node server/dist/index.js
+    healthCheckPath: /api/ready
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SINGLE_INSTANCE
+        value: "1"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CLIENT_ORIGIN
+        value: https://cinewarstfi.vercel.app
+      - key: ALLOW_VERCEL_PREVIEWS
+        value: "1"
+      - key: DISCONNECT_CONFIRM_MS
+        value: "2500"
+      - key: PRESENCE_RECONNECT_GRACE_MS
+        value: "45000"
+      # Provide your pooled Neon PostgreSQL connection string in the Render dashboard (never commit secrets!)
+      - key: DATABASE_URL
+        sync: false

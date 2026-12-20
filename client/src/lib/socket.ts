@@ -1,30 +1,41 @@
 import { io, type Socket } from 'socket.io-client';
+import { API_BASE } from './api';
 
 let socketInstance: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!socketInstance) {
-    socketInstance = io('/', {
+    socketInstance = io(API_BASE || undefined, {
       path: '/api/socket.io',
       autoConnect: true,
-      // Polling first connects reliably through mobile carrier NATs & serverless gateways, then upgrades to WS
-      transports: ['polling', 'websocket'],
+      // Persistent Node backend supports long-lived WebSockets. Prefer WebSocket and
+      // keep polling as an automatic fallback for restrictive networks.
+      transports: ['websocket', 'polling'],
+      tryAllTransports: true,
+      upgrade: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
-      reconnectionDelay: 600,
-      reconnectionDelayMax: 6000,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
       randomizationFactor: 0.4,
-      timeout: 10000,
+      timeout: 15000,
     });
   }
   return socketInstance;
 }
 
 /**
- * Forces an immediate reconnect after Wi-Fi <-> mobile data switch or browser resume.
+ * Forces an immediate fresh reconnect after Wi-Fi <-> mobile data switch, app resume,
+ * screen unlock, or a replaced session. With `force` the old socket is torn down first
+ * so a silently dead mobile socket cannot stay stuck in "connected".
  */
-export function forceReconnectSocket(): void {
+export function forceReconnectSocket(force = false): void {
   const s = getSocket();
+  if (force) {
+    s.disconnect();
+    s.connect();
+    return;
+  }
   if (!s.connected) {
     s.connect();
   }

@@ -17,6 +17,8 @@ export interface RoomStore {
   ): Promise<{ ok: boolean; current: PersistedRoomState | null }>;
   delete(code: string): Promise<void>;
   listCodes(): Promise<string[]>;
+  /** Refreshes idle expiry for a room without changing its state revision. */
+  touch?(code: string, at?: number): Promise<void>;
 }
 
 const ROOM_TTL_SECONDS = 4 * 60 * 60; // 4 hours idle TTL
@@ -71,6 +73,11 @@ export class InMemoryRoomStore implements RoomStore {
 
   async listCodes(): Promise<string[]> {
     return [...this.rooms.keys()];
+  }
+
+  async touch(code: string, at = Date.now()): Promise<void> {
+    const cur = this.rooms.get(code);
+    if (cur) cur.lastActivityAt = at;
   }
 }
 
@@ -226,6 +233,11 @@ export class UpstashRedisRoomStore implements RoomStore {
     const res = await this.exec(['SMEMBERS', this.indexKey()]);
     if (!Array.isArray(res)) return [];
     return res.filter((v): v is string => typeof v === 'string');
+  }
+
+  async touch(code: string): Promise<void> {
+    await this.exec(['EXPIRE', this.roomKey(code), ROOM_TTL_SECONDS]);
+    await this.exec(['EXPIRE', this.metaKey(code), ROOM_TTL_SECONDS]);
   }
 }
 

@@ -504,6 +504,42 @@ a {
   }
 }
 
+/* Connection/stale-state notice. Keeps the match on screen and offers manual retry. */
+.conn-notice {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1200;
+  width: min(94vw, 720px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(231, 199, 125, 0.5);
+  background: rgba(18, 17, 22, 0.96);
+  color: #f8f7f4;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.conn-notice .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .conn-notice {
+    top: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+}
+
 /* Balanced lobby settings grid (4 across desktop, 2x2 mobile) */
 .lobby-settings-grid {
   padding: 18px 20px;

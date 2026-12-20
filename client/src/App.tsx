@@ -47,6 +47,7 @@ export const App: React.FC = () => {
   const [actionBusy, setActionBusy] = useState(false);
   const [serverTimeOffset, setServerTimeOffset] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [connNotice, setConnNotice] = useState<string | null>(null);
   const [route, setRoute] = useState<RouteView>('home');
   const [showRules, setShowRules] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -72,6 +73,14 @@ export const App: React.FC = () => {
   sessionRef.current = session;
   const snapshotRef = useRef<PublicGameSnapshot | null>(snapshot);
   snapshotRef.current = snapshot;
+  const latencyRef = useRef<number | null>(latencyMs);
+  latencyRef.current = latencyMs;
+  const connectedRef = useRef<boolean>(connected);
+  connectedRef.current = connected;
+  const attachRef = useRef<((opts?: { silent?: boolean; force?: boolean }) => void) | null>(null);
+  const replacedRef = useRef<boolean>(false);
+  const hiddenAtRef = useRef<number>(0);
+  const staleHeartbeatStreakRef = useRef<number>(0);
 
   // Sync preferences (audio, haptics, reduced motion) — independently controllable
   useEffect(() => {
@@ -115,23 +124,27 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [actionError]);
 
-  // Apply RTT sample with 2-ping hysteresis so presence indicators never flicker
+  // Apply RTT sample with 2-ping hysteresis so harmless delayed events never cause
+  // false 'reconnecting' or flickering presence indicators.
   const recordRttSample = useCallback((rtt: number) => {
     setLatencyMs(rtt);
-    if (rtt > 750) {
+    if (rtt > 1500) {
       highRttStreakRef.current += 1;
       lowRttStreakRef.current = 0;
       if (highRttStreakRef.current >= 2) {
-        setConnState('unstable');
+        setConnState((prev) => (prev === 'offline' || prev === 'reconnecting' ? prev : 'unstable'));
       }
-    } else if (rtt < 500) {
+    } else if (rtt < 900) {
       lowRttStreakRef.current += 1;
       highRttStreakRef.current = 0;
-      if (lowRttStreakRef.current >= 2 || connStateRef.current === 'reconnecting') {
+      if (
+        lowRttStreakRef.current >= 2 &&
+        connectedRef.current &&
+        navigator.onLine !== false &&
+        connStateRef.current !== 'offline'
+      ) {
         setConnState('online');
       }
-    } else if (connStateRef.current === 'reconnecting') {
-      setConnState('online');
     }
   }, []);
 
@@ -234,17 +247,27 @@ export const App: React.FC = () => {
         });
         const rtt = Date.now() - t0;
         if (res.status === 401) {
+          if (snapshotRef.current) {
+            // Active match is never navigated away or wiped because of an auth/session blip.
+            setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+            setConnNotice('Session check needs a retry. Your game is kept on screen.');
+            return 'Session check needs a retry.';
+          }
           saveSession(null);
           setSession(null);
           setSnapshot(null);
           return 'Session is no longer valid.';
         }
         if (res.status === 404) {
-          // Do NOT wipe session silently on transient multi-instance 404! Keep recoverable on LandingPage.
+          if (snapshotRef.current) {
+            setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+            setConnNotice('Room is temporarily unreachable. Your game is kept on screen. Retrying…');
+          }
           return 'Room is temporarily unreachable. Try Resume Game in a moment.';
         }
         if (!res.ok) {
           setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+          if (snapshotRef.current) setConnNotice('Showing last synced state. Reconnecting…');
           return 'Temporary connection error.';
         }
         const data = await res.json();
@@ -258,6 +281,7 @@ export const App: React.FC = () => {
         return null;
       } catch {
         setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+        if (snapshotRef.current) setConnNotice('Showing last synced state. Reconnecting…');
         return 'Network unavailable.';
       }
     },
@@ -268,12 +292,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     const socket = getSocket();
 
-    const attachIfPresent = () => {
+    const attachIfPresent = (opts?: { silent?: boolean; force?: boolean }) => {
       const current = sessionRef.current ?? loadSession();
       if (!current) {
         awaitingHydrationRef.current = false;
         return;
       }
+      if (replacedRef.current && !opts?.force) return;
       awaitingHydrationRef.current = true;
       const seq = ++attachSeqRef.current;
       socket.emit(
@@ -281,16 +306,38 @@ export const App: React.FC = () => {
         { roomCode: current.roomCode, sessionToken: current.sessionToken },
         (res: { ok: boolean; snapshot?: PublicGameSnapshot; code?: string }) => {
           if (res.ok && res.snapshot) {
+            replacedRef.current = false;
+            setConnNotice(null);
+            setConnected(true);
             applySnapshot(res.snapshot, { hydrated: true });
             setConnState('online');
           } else if (res.code === 'UNAUTHORIZED') {
-            saveSession(null);
-            setSession(null);
-            setSnapshot(null);
-            setFreshEffect(null);
+            if (snapshotRef.current) {
+              // Keep the active match screen. Never navigate away on an auth blip.
+              setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+              setConnNotice('Session check failed during an active match. Your game is kept on screen. Tap Retry connection.');
+            } else {
+              saveSession(null);
+              setSession(null);
+              setSnapshot(null);
+              setFreshEffect(null);
+              setConnNotice(null);
+            }
           } else if (res.code === 'ROOM_NOT_FOUND') {
-            // Try REST fallback before treating room as gone (protects against multi-instance split-brain!)
+            if (snapshotRef.current) {
+              setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+              setConnNotice('Room is temporarily unreachable. Your game is kept on screen. Retrying…');
+            }
+            // REST fallback protects against transient gateway / multi-instance routing misses.
             void pullLatestState({ forceFull: true, hydrate: true });
+          } else if (res.code === 'SESSION_REPLACED') {
+            replacedRef.current = true;
+            setConnected(false);
+            setConnState('reconnecting');
+            setConnNotice('This seat is now active in another window. Tap Retry connection to take it back here. Your game is still on screen.');
+          } else if (!opts?.silent) {
+            setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+            if (snapshotRef.current) setConnNotice('Showing last synced state. Reconnecting…');
           }
           if (attachSeqRef.current === seq) {
             awaitingHydrationRef.current = false;
@@ -298,47 +345,91 @@ export const App: React.FC = () => {
         }
       );
     };
+    attachRef.current = attachIfPresent;
 
     const onConnect = () => {
       setConnected(true);
-      if (navigator.onLine !== false) setConnState('online');
+      const hasSession = Boolean(sessionRef.current ?? loadSession());
+      if (navigator.onLine === false) setConnState('offline');
+      else if (hasSession) setConnState('reconnecting');
+      else setConnState('online');
+      // A replaced seat stays manual: do not steal it back automatically from another window.
+      if (replacedRef.current) {
+        setConnected(false);
+        setConnState('reconnecting');
+        return;
+      }
       attachIfPresent();
     };
     const onDisconnect = () => {
       setConnected(false);
       setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
       if (sessionRef.current ?? loadSession()) awaitingHydrationRef.current = true;
+      if (snapshotRef.current) {
+        setConnNotice('Showing last synced state. Reconnecting — your game is kept on screen.');
+      }
     };
     const onConnectError = () => {
       setConnected(false);
       setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+      if (snapshotRef.current) {
+        setConnNotice('Showing last synced state. Reconnecting — your game is kept on screen.');
+      }
     };
-    const onSnapshot = (snap: PublicGameSnapshot) =>
+    const onSnapshot = (snap: PublicGameSnapshot) => {
       applySnapshot(snap, { hydrated: awaitingHydrationRef.current });
-    const onReplaced = () => {
-      saveSession(null);
-      setSession(null);
-      setSnapshot(null);
-      setFreshEffect(null);
-      setActionError('Your seat was opened on another device or window.');
+      if (
+        connectedRef.current &&
+        !replacedRef.current &&
+        navigator.onLine !== false &&
+        connStateRef.current !== 'online' &&
+        connStateRef.current !== 'unstable'
+      ) {
+        setConnState('online');
+      }
     };
-
-    const onOnline = () => {
+    const onReplaced = () => {
+      // Keep session, snapshot and current screen. The player can take the seat back manually.
+      replacedRef.current = true;
+      setConnected(false);
       setConnState('reconnecting');
-      forceReconnectSocket();
+      setConnNotice('This seat is now active in another window. Tap Retry connection to take it back here. Your game is still on screen.');
+    };
+    const onOnline = () => {
+      if (replacedRef.current) return;
+      setConnState('reconnecting');
+      forceReconnectSocket(true);
       if (sessionRef.current) void pullLatestState({ forceFull: false, hydrate: true });
     };
     const onOffline = () => {
       setConnected(false);
       setConnState('offline');
+      if (snapshotRef.current) {
+        setConnNotice('Showing last synced state. Temporarily offline — your game is kept on screen.');
+      }
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        forceReconnectSocket();
-        if (sessionRef.current && snapshotRef.current) {
-          void pullLatestState({ forceFull: false, hydrate: true });
-        }
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+        return;
       }
+      const awayMs = hiddenAtRef.current ? Date.now() - hiddenAtRef.current : 0;
+      hiddenAtRef.current = 0;
+      if (!(sessionRef.current ?? loadSession())) return;
+      if (replacedRef.current) return;
+      if (!socket.connected || awayMs > 6000) {
+        // App switch / screen lock / network handoff: force a fresh socket and reattach.
+        setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+        forceReconnectSocket(true);
+      } else {
+        void pullLatestState({ forceFull: false, hydrate: true });
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (!ev.persisted) return;
+      if (!(sessionRef.current ?? loadSession()) || replacedRef.current) return;
+      setConnState(navigator.onLine === false ? 'offline' : 'reconnecting');
+      forceReconnectSocket(true);
     };
 
     socket.on('connect', onConnect);
@@ -349,11 +440,12 @@ export const App: React.FC = () => {
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
 
     if (socket.connected) {
       setConnected(true);
-      setConnState('online');
-      attachIfPresent();
+      setConnState('reconnecting');
+      if (!replacedRef.current) attachIfPresent();
     } else if (sessionRef.current && !snapshotRef.current) {
       // Immediately attempt REST hydration on cold reload so players aren't stuck on LandingPage
       void pullLatestState({ forceFull: true, hydrate: true });
@@ -368,6 +460,7 @@ export const App: React.FC = () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [applySnapshot, pullLatestState]);
 
@@ -380,6 +473,10 @@ export const App: React.FC = () => {
         setConnState('offline');
         return;
       }
+      if (replacedRef.current) return;
+      const curSession = sessionRef.current ?? loadSession();
+      const curSnap = snapshotRef.current;
+      if (!curSession || !curSnap) return;
       const socket = getSocket();
       const t0 = Date.now();
       if (socket.connected) {
@@ -387,43 +484,74 @@ export const App: React.FC = () => {
         const timer = window.setTimeout(() => {
           if (settled) return;
           settled = true;
-          setConnState((prev) => (prev === 'offline' ? 'offline' : 'unstable'));
-        }, 4000);
-        socket.emit('player:heartbeat', { rttMs: latencyMs ?? undefined }, (res?: { ok?: boolean; revision?: number }) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timer);
-          recordRttSample(Date.now() - t0);
-          if (
-            res?.ok &&
-            typeof res.revision === 'number' &&
-            lastRevisionRef.current.roomCode === session.roomCode &&
-            res.revision > lastRevisionRef.current.rev
-          ) {
-            void pullLatestState({ forceFull: false, hydrate: false });
+          staleHeartbeatStreakRef.current += 1;
+          if (staleHeartbeatStreakRef.current >= 2) {
+            setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+            setConnNotice('Showing last synced state. Connection is slow — refreshing connection…');
+            forceReconnectSocket(true);
+          } else {
+            setConnState((prev) => (prev === 'offline' ? 'offline' : 'unstable'));
           }
-        });
-      } else {
-        void fetch(`/api/rooms/${encodeURIComponent(session.roomCode)}/heartbeat`, {
+        }, 6000);
+        socket.emit(
+          'player:heartbeat',
+          { rttMs: latencyRef.current ?? undefined },
+          (res?: { ok?: boolean; revision?: number; code?: string }) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            if (res?.ok) {
+              staleHeartbeatStreakRef.current = 0;
+              recordRttSample(Date.now() - t0);
+              if (
+                typeof res.revision === 'number' &&
+                lastRevisionRef.current.roomCode === curSession.roomCode &&
+                res.revision > lastRevisionRef.current.rev
+              ) {
+                void pullLatestState({ forceFull: false, hydrate: false });
+              }
+            } else if (res?.code === 'SESSION_REPLACED') {
+              replacedRef.current = true;
+              setConnected(false);
+              setConnState('reconnecting');
+              setConnNotice('This seat is now active in another window. Tap Retry connection to take it back here. Your game is still on screen.');
+            } else if (res?.code === 'NOT_CONNECTED') {
+              if (!replacedRef.current) {
+                setConnState((prev) => (prev === 'offline' ? 'offline' : 'reconnecting'));
+                attachRef.current?.();
+              }
+            } else {
+              staleHeartbeatStreakRef.current += 1;
+              setConnState((prev) => (prev === 'offline' ? 'offline' : 'unstable'));
+            }
+          }
+        );
+      } else if (curSnap.persistence?.realtime !== 'long-lived') {
+        // Serverless fallback path only; long-lived backend relies on the socket itself.
+        void fetch(`/api/rooms/${encodeURIComponent(curSession.roomCode)}/heartbeat`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-session-token': session.sessionToken,
+            'x-session-token': curSession.sessionToken,
           },
-          body: JSON.stringify({ rttMs: latencyMs ?? undefined }),
+          body: JSON.stringify({ rttMs: latencyRef.current ?? undefined }),
         })
-          .then(() => recordRttSample(Date.now() - t0))
+          .then((res) => {
+            if (res.ok) recordRttSample(Date.now() - t0);
+          })
           .catch(() => setConnState(navigator.onLine === false ? 'offline' : 'reconnecting'));
       }
     }, 8000);
     return () => window.clearInterval(id);
-  }, [session, snapshot, latencyMs, recordRttSample, pullLatestState]);
+  }, [session, snapshot?.roomCode, recordRttSample, pullLatestState]);
 
-  // Lightweight revision-checked cross-instance sync (runs fast on Redis-backed Vercel or while WS is down)
+  // Lightweight revision-checked sync: full rate only for shared serverless backend;
+  // for a long-lived single-node backend, rely on WebSocket and poll only when degraded.
   useEffect(() => {
     if (!session || !snapshot) return;
     const isPersistent = Boolean(snapshot.persistence?.persistent);
-    const shouldPoll = isPersistent || !connected || connState !== 'online';
+    const longLived = snapshot.persistence?.realtime === 'long-lived';
+    const shouldPoll = (isPersistent && !longLived) || !connected || connState !== 'online';
     if (!shouldPoll) return;
 
     const intervalMs =
@@ -440,9 +568,28 @@ export const App: React.FC = () => {
     return () => window.clearInterval(id);
   }, [session, snapshot, connected, connState, pullLatestState]);
 
+  // Recover a saved session automatically after refresh, browser reopen, or offline start.
+  useEffect(() => {
+    if (!session || snapshot) return;
+    const tryResume = () => {
+      if (navigator.onLine === false) return;
+      void pullLatestState({ forceFull: true, hydrate: true });
+    };
+    const id = window.setInterval(tryResume, 4000);
+    window.addEventListener('online', tryResume);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('online', tryResume);
+    };
+  }, [session, snapshot, pullLatestState]);
+
   const handleRetryConnection = useCallback(() => {
+    replacedRef.current = false;
+    staleHeartbeatStreakRef.current = 0;
+    setConnected(false);
     setConnState('reconnecting');
-    forceReconnectSocket();
+    // Force a fresh socket; onConnect will attach with the saved session token.
+    forceReconnectSocket(true);
     void pullLatestState({ forceFull: true, hydrate: true });
   }, [pullLatestState]);
 
@@ -450,6 +597,8 @@ export const App: React.FC = () => {
     saveSession(next);
     setSession(next);
     setFreshEffect(null);
+    setConnNotice(null);
+    replacedRef.current = false;
     lastRevisionRef.current = { roomCode: '', rev: 0 };
     if (initialSnap) applySnapshot(initialSnap, { hydrated: true });
     setInitialJoinCode(null);
@@ -462,8 +611,17 @@ export const App: React.FC = () => {
     socket.emit(
       'session:attach',
       { roomCode: next.roomCode, sessionToken: next.sessionToken },
-      (res: { ok: boolean; snapshot?: PublicGameSnapshot }) => {
-        if (res.ok && res.snapshot) applySnapshot(res.snapshot, { hydrated: true });
+      (res: { ok: boolean; snapshot?: PublicGameSnapshot; code?: string; error?: string }) => {
+        if (res.ok && res.snapshot) {
+          applySnapshot(res.snapshot, { hydrated: true });
+          setConnected(true);
+          setConnState('online');
+          setConnNotice(null);
+        } else if (snapshotRef.current) {
+          // Keep the current match visible; retry will reattach.
+          setConnState('reconnecting');
+          setConnNotice('Reconnecting to your match. Your game is kept on screen. Tap Retry connection.');
+        }
         if (attachSeqRef.current === seq) {
           awaitingHydrationRef.current = false;
         }
@@ -618,7 +776,18 @@ export const App: React.FC = () => {
         return { ok: false, error: 'Not connected to a room.' } as T;
       }
       if (navigator.onLine === false || connStateRef.current === 'offline') {
-        const msg = 'You are offline — action not sent. Wait for connection to resume.';
+        const msg = 'You are temporarily offline — action not sent. Your game is kept on screen.';
+        setActionError(msg);
+        return { ok: false, error: msg } as T;
+      }
+      if (replacedRef.current) {
+        const msg = 'This seat is active in another window. Tap Retry connection before playing here.';
+        setActionError(msg);
+        return { ok: false, error: msg } as T;
+      }
+      if (connStateRef.current === 'reconnecting') {
+        // Prevent unsafe duplicate submissions while the connection/state is restoring.
+        const msg = 'Connection is restoring — action paused. Please wait…';
         setActionError(msg);
         return { ok: false, error: msg } as T;
       }
@@ -706,6 +875,8 @@ export const App: React.FC = () => {
     if (socket.connected) socket.emit('room:tempExit');
     setSnapshot(null);
     setFreshEffect(null);
+    setConnNotice(null);
+    setActionError(null);
     awaitingHydrationRef.current = true;
     setRoute('home');
   };
@@ -727,6 +898,8 @@ export const App: React.FC = () => {
     setSession(null);
     setSnapshot(null);
     setFreshEffect(null);
+    setConnNotice(null);
+    replacedRef.current = false;
     prevEffectRef.current = null;
     lastRevisionRef.current = { roomCode: '', rev: 0 };
     awaitingHydrationRef.current = false;
@@ -764,6 +937,16 @@ export const App: React.FC = () => {
     const isHost = Boolean(snapshot.players.find((p) => p.id === snapshot.selfId)?.isHost);
     return (
       <>
+        {connNotice && (
+          <div className="conn-notice" role="status" aria-live="polite">
+            <span>{connNotice}</span>
+            {(connState === 'reconnecting' || connState === 'offline' || replacedRef.current) && (
+              <button type="button" className="btn btn-secondary" onClick={handleRetryConnection}>
+                Retry connection
+              </button>
+            )}
+          </div>
+        )}
         {snapshot.phase === 'lobby' ? (
           <LobbyPage
             snapshot={snapshot}

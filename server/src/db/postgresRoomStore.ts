@@ -257,10 +257,33 @@ export class PostgresRoomStore implements RoomStore {
     await this.pool.query(`DELETE FROM game_rooms WHERE room_code = $1`, [code]);
   }
 
+  async touch(code: string, at = Date.now()): Promise<void> {
+    const expiresAt = new Date(Date.now() + ROOM_TTL_MS);
+    await this.pool.query(
+      `UPDATE game_rooms SET last_activity_at = $2, expires_at = $3, updated_at = NOW()
+       WHERE room_code = $1 AND expires_at > NOW()`,
+      [code, at, expiresAt]
+    );
+  }
+
   async listCodes(): Promise<string[]> {
     const res = await this.pool.query<{ room_code: string }>(
       `SELECT room_code FROM game_rooms WHERE expires_at > NOW()`
     );
     return res.rows.map((r) => r.room_code.trim());
+  }
+
+  async ping(): Promise<{ ok: boolean; latencyMs: number; error?: string }> {
+    const t0 = Date.now();
+    try {
+      await this.pool.query('SELECT 1');
+      return { ok: true, latencyMs: Date.now() - t0 };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        error: err instanceof Error ? err.message : 'Database ping failed',
+      };
+    }
   }
 }

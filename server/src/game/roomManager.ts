@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { CONFIG } from '../config.js';
 import type { MovieDatabase } from '../db/movieDb.js';
 import { InMemoryRoomStore, type RoomStore } from '../db/roomStore.js';
@@ -21,17 +22,26 @@ export class RoomManager {
   private readonly xclassDb?: XClassDatabase;
   private readonly onRoomChange: SnapshotCallback;
   public readonly store: RoomStore;
+  /** Single-node durable mode: authoritative live rooms cached in this process with write-through CAS. */
+  public readonly useLocalCache: boolean;
+  public readonly instanceId: string;
+  private readonly persistChains = new Map<string, Promise<void>>();
+  private readonly lastPersistedRevision = new Map<string, number>();
 
   constructor(
     movieDb: MovieDatabase,
     onRoomChange: SnapshotCallback,
     xclassDb?: XClassDatabase,
-    store?: RoomStore
+    store?: RoomStore,
+    opts?: { singleInstance?: boolean }
   ) {
     this.movieDb = movieDb;
     this.xclassDb = xclassDb;
     this.onRoomChange = onRoomChange;
     this.store = store ?? new InMemoryRoomStore();
+    const singleInstance = opts?.singleInstance ?? CONFIG.singleInstance;
+    this.useLocalCache = this.store.isPersistent && singleInstance;
+    this.instanceId = `inst_${crypto.randomBytes(6).toString('hex')}`;
     this.cleanupTimer = setInterval(() => this.pruneExpiredRooms(), 60_000);
     this.cleanupTimer.unref?.();
   }
@@ -40,7 +50,98 @@ export class RoomManager {
     return {
       backend: this.store.backendName,
       persistent: this.store.isPersistent,
+      realtime: this.useLocalCache ? 'long-lived' : this.store.isPersistent ? 'serverless' : 'memory',
     };
+  }
+
+  private handleRoomChanged(room: GameRoom): void {
+    this.onRoomChange(room);
+    if (this.useLocalCache) {
+      void this.schedulePersist(room);
+    }
+  }
+
+  /** Serialize writes per room so revisions reach Neon in strict order. */
+  private schedulePersist(room: GameRoom): Promise<void> {
+    const code = room.code;
+    const previous = this.persistChains.get(code) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      const expected = this.lastPersistedRevision.get(code);
+      if (expected === undefined) return;
+      const state = room.toPersistedState();
+      if (state.stateRevision === expected) return;
+      try {
+        const cas = await this.store.compareAndSwap(code, expected, state);
+        if (cas.ok) {
+          this.lastPersistedRevision.set(code, state.stateRevision);
+        } else if (cas.current) {
+          // Another writer changed the shared store. Do not overwrite it; log for investigation.
+          this.lastPersistedRevision.set(code, cas.current.stateRevision);
+          console.error(
+            `[roomStore] CAS conflict room=${code} expected=${expected} local=${state.stateRevision} store=${cas.current.stateRevision}`
+          );
+        } else {
+          this.lastPersistedRevision.delete(code);
+        }
+      } catch (err) {
+        console.error(`[roomStore] persist failed room=${code}:`, err);
+      }
+    });
+    this.persistChains.set(code, next.catch(() => {}));
+    return next;
+  }
+
+  private flushPersist(room: GameRoom): Promise<void> {
+    void this.schedulePersist(room);
+    return this.persistChains.get(room.code) ?? Promise.resolve();
+  }
+
+  private async getOrLoadRoom(code: string): Promise<GameRoom | null> {
+    const cached = this.rooms.get(code);
+    if (cached) return cached;
+    const state = await this.store.get(code);
+    if (!state) return null;
+    if (Date.now() - state.lastActivityAt > CONFIG.roomIdleTtlMs) {
+      await this.store.delete(code);
+      return null;
+    }
+    const room = GameRoom.fromPersistedState(state, this.movieDb, (r) => this.handleRoomChanged(r), this.xclassDb, {
+      disableLocalTimers: false,
+      persistenceInfo: this.getPersistenceInfo(),
+    });
+    // A fresh process (or server restart) owns no old sockets. Clear stale connected flags
+    // so presence decays honestly until clients reattach.
+    let presenceReset = false;
+    const now = Date.now();
+    for (const p of room.players) {
+      if (p.connected && p.connectionInstanceId !== this.instanceId) {
+        p.connected = false;
+        p.connectionId = null;
+        p.connectionInstanceId = null;
+        p.disconnectedAt = p.lastSeenAt || now;
+        presenceReset = true;
+      }
+    }
+    if (presenceReset) room.bumpRevision();
+    this.rooms.set(code, room);
+    this.lastPersistedRevision.set(code, state.stateRevision);
+    room.armTimerFromDeadline(now);
+    if (presenceReset) void this.flushPersist(room);
+    return room;
+  }
+
+  public async touchRoomAsync(rawCode: unknown): Promise<void> {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return;
+    if (this.useLocalCache) {
+      const room = this.rooms.get(code);
+      if (room) room.lastActivityAt = Date.now();
+    }
+    try {
+      await this.store.touch?.(code);
+    } catch (err) {
+      console.error(`[roomStore] touch failed room=${code}:`, err);
+    }
   }
 
   private generateUniqueCode(): string {
@@ -53,7 +154,7 @@ export class RoomManager {
 
   private hydrateRoom(state: Parameters<typeof GameRoom.fromPersistedState>[0]): GameRoom {
     const room = GameRoom.fromPersistedState(state, this.movieDb, () => {}, this.xclassDb, {
-      disableLocalTimers: this.store.isPersistent,
+      disableLocalTimers: this.store.isPersistent && !this.useLocalCache,
       persistenceInfo: this.getPersistenceInfo(),
     });
     return room;
@@ -73,7 +174,7 @@ export class RoomManager {
       return { ok: false, error: 'Server room capacity reached. Please try again shortly.', code: 'SERVER_FULL' };
     }
     const code = this.generateUniqueCode();
-    const room = new GameRoom(code, settings, this.movieDb, this.onRoomChange, this.xclassDb);
+    const room = new GameRoom(code, settings, this.movieDb, (r) => this.handleRoomChanged(r), this.xclassDb);
     room.persistenceInfo = this.getPersistenceInfo();
     const sessionToken = generateSessionToken();
     const recoveryCode = generateRecoveryCode();
@@ -150,10 +251,20 @@ export class RoomManager {
     if (!this.store.isPersistent) {
       return this.createRoom(playerName, avatar, settings);
     }
+    if (this.rooms.size >= CONFIG.maxActiveRooms) {
+      return { ok: false, error: 'Server room capacity reached. Please try again shortly.', code: 'SERVER_FULL' };
+    }
     for (let attempt = 0; attempt < 25; attempt++) {
       const code = generateSecureRoomCode();
-      const room = new GameRoom(code, settings, this.movieDb, () => {}, this.xclassDb);
-      room.disableLocalTimers = true;
+      if (this.useLocalCache && this.rooms.has(code)) continue;
+      const room = new GameRoom(
+        code,
+        settings,
+        this.movieDb,
+        this.useLocalCache ? (r) => this.handleRoomChanged(r) : () => {},
+        this.xclassDb
+      );
+      room.disableLocalTimers = !this.useLocalCache;
       room.persistenceInfo = this.getPersistenceInfo();
       const sessionToken = generateSessionToken();
       const recoveryCode = generateRecoveryCode();
@@ -164,6 +275,12 @@ export class RoomManager {
       }
       const created = await this.store.create(room.toPersistedState());
       if (created) {
+        if (this.useLocalCache) {
+          this.rooms.set(code, room);
+          this.lastPersistedRevision.set(code, room.stateRevision);
+        } else {
+          room.dispose();
+        }
         return { ok: true, room, playerId: joined.player.id, sessionToken, recoveryCode };
       }
       room.dispose();
@@ -177,6 +294,20 @@ export class RoomManager {
     }
     const code = sanitizeRoomCode(rawCode);
     if (!code) return { exists: false as const, error: 'Invalid 6-digit room code.' };
+    if (this.useLocalCache) {
+      const room = await this.getOrLoadRoom(code);
+      if (!room) return { exists: false as const, error: 'Room not found or expired.' };
+      return {
+        exists: true as const,
+        roomCode: room.code,
+        phase: room.phase,
+        playerCount: room.players.length,
+        maxPlayers: room.settings.maxPlayers,
+        settings: room.settings,
+        stateRevision: room.stateRevision,
+        persistence: this.getPersistenceInfo(),
+      };
+    }
     const state = await this.store.get(code);
     if (!state) return { exists: false as const, error: 'Room not found or expired.' };
     if (Date.now() - state.lastActivityAt > CONFIG.roomIdleTtlMs) {
@@ -348,6 +479,24 @@ export class RoomManager {
       return { found: true, room, result, changed };
     }
 
+    if (this.useLocalCache) {
+      const room = await this.getOrLoadRoom(code);
+      if (!room) return { found: false };
+      const revBefore = room.stateRevision;
+      const expired = room.advanceIfExpired();
+      const result = mutator(room);
+      const changed = expired || room.stateRevision !== revBefore;
+      if (changed) {
+        // Ensure in-memory changes always reach durable storage before the request returns.
+        if (room.stateRevision === revBefore) room.bumpRevision();
+        await this.flushPersist(room);
+        if (opts?.emitLocal !== false) {
+          this.onRoomChange(room);
+        }
+      }
+      return { found: true, room, result, changed };
+    }
+
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
       const curState = await this.store.get(code);
       if (!curState) return { found: false };
@@ -420,6 +569,27 @@ export class RoomManager {
       };
     }
 
+    if (this.useLocalCache) {
+      const room = await this.getOrLoadRoom(code);
+      if (!room) return { ok: false, code: 'ROOM_NOT_FOUND', error: 'Room not found or expired.' };
+      const player = room.authenticatePlayer(sessionToken);
+      if (!player) return { ok: false, code: 'UNAUTHORIZED', error: 'Invalid or expired player session.' };
+      if (room.advanceIfExpired()) {
+        await this.flushPersist(room);
+      }
+      if (typeof sinceRevision === 'number' && sinceRevision === room.stateRevision) {
+        return { ok: true, unchanged: true, revision: room.stateRevision, serverTime: Date.now() };
+      }
+      return {
+        ok: true,
+        unchanged: false,
+        revision: room.stateRevision,
+        serverTime: Date.now(),
+        snapshot: room.getSnapshotForPlayer(player.id),
+        playerId: player.id,
+      };
+    }
+
     // Fast path: 1 lightweight GET for revision + deadline
     const meta = await this.store.getRevision(code);
     if (!meta) return { ok: false, code: 'ROOM_NOT_FOUND', error: 'Room not found or expired.' };
@@ -463,7 +633,19 @@ export class RoomManager {
   }
 
   private pruneExpiredRooms(): void {
-    if (this.store.isPersistent) return;
+    if (this.store.isPersistent) {
+      if (!this.useLocalCache) return;
+      const now = Date.now();
+      for (const [code, room] of this.rooms.entries()) {
+        if (now - room.lastActivityAt > CONFIG.roomIdleTtlMs) {
+          room.dispose();
+          this.rooms.delete(code);
+          this.lastPersistedRevision.delete(code);
+          void this.store.delete(code).catch(() => {});
+        }
+      }
+      return;
+    }
     const now = Date.now();
     for (const [code, room] of this.rooms.entries()) {
       const idle = now - room.lastActivityAt > CONFIG.roomIdleTtlMs;
@@ -496,5 +678,7 @@ export class RoomManager {
       room.dispose();
     }
     this.rooms.clear();
+    this.lastPersistedRevision.clear();
+    this.persistChains.clear();
   }
 }

@@ -152,10 +152,20 @@ export interface PublicXClassPlayerState {
   partyChallengeQueued: boolean;
 }
 
+export type DifficultyPreset = 'easy' | 'balanced' | 'hard' | 'custom';
+
+/** Provisional defaults. Difficulty presets only set the turn timer. */
+export const DIFFICULTY_TIMER_SECONDS: Record<Exclude<DifficultyPreset, 'custom'>, number> = {
+  easy: 90,
+  balanced: 45,
+  hard: 30,
+};
+
 export interface RoomSettings {
   maxPlayers: number;       // 2–6 (default 6, pending founder lock)
   startingHandSize: number; // 5, 7, or 10 (default 7, pending founder lock)
   turnTimerSeconds: number; // 30, 45, 60, or 90 (default 45)
+  difficulty: DifficultyPreset; // Host difficulty preset; only sets the turn timer
   challengeWindowSeconds: number; // 10, 15, 20 (default 15)
   gameMode: GameMode;
   gameLevel: GameLevel;     // 'classic' (default) or 'xclass'
@@ -172,6 +182,10 @@ export interface PlayerRecord {
   tokenHash: string;
   recoveryCodeHash?: string;
   socketId: string | null;
+  /** Per-connection lease. Stale socket disconnects cannot mark a newer connection offline. */
+  connectionId?: string | null;
+  /** Server instance that owns the current connection. Used to clear stale presence after a restart. */
+  connectionInstanceId?: string | null;
   connected: boolean;
   disconnectedAt?: number | null;
   permanentlyLeft?: boolean;
@@ -324,6 +338,7 @@ export interface PublicGameSnapshot {
   persistence?: {
     backend: 'neon-postgres' | 'upstash-redis' | 'memory';
     persistent: boolean;
+    realtime?: 'long-lived' | 'serverless' | 'memory';
   };
   matchId: string | null;
   phase: GamePhase;

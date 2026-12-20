@@ -14,6 +14,9 @@ import './styles/table.css';
 import './styles/choreography.css';
 import './styles/xclass.css';
 import { App } from './App';
+import { installApiBaseFetch } from './lib/api';
+
+installApiBaseFetch();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

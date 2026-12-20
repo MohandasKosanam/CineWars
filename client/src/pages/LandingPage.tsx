@@ -3,8 +3,11 @@ import { ArrowRight, BookOpen, Layers, SlidersHorizontal, X } from 'lucide-react
 import { motion } from 'framer-motion';
 import {
   AVATAR_LIST,
+  DIFFICULTY_LABELS,
+  DIFFICULTY_TIMER_SECONDS,
   type ActiveSession,
   type CardDefinition,
+  type DifficultyPreset,
   type PlayerPreferences,
   type RoomSettings,
 } from '../types';
@@ -51,6 +54,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [name, setName] = useState(prefs.name);
   const [avatar, setAvatar] = useState(prefs.avatar);
   const [maxPlayers, setMaxPlayers] = useState(6);
+  const [difficulty, setDifficulty] = useState<DifficultyPreset>('balanced');
   const [turnTimer, setTurnTimer] = useState(45);
   const [handSize, setHandSize] = useState(7);
   const [gameMode, setGameMode] = useState<'classic' | 'quick'>('classic');
@@ -116,6 +120,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     onSavePrefs({ ...prefs, name: clean, avatar });
     const err = await onCreateRoom(clean, avatar, {
       maxPlayers,
+      difficulty,
       turnTimerSeconds: turnTimer,
       startingHandSize: handSize,
       gameMode,
@@ -459,12 +464,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
 
                 <div className="field">
+                  <label htmlFor="create-difficulty">Difficulty (Timer Preset)</label>
+                  <select
+                    id="create-difficulty"
+                    className="select"
+                    value={difficulty}
+                    onChange={(e) => {
+                      const next = e.target.value as DifficultyPreset;
+                      setDifficulty(next);
+                      if (next !== 'custom') setTurnTimer(DIFFICULTY_TIMER_SECONDS[next]);
+                    }}
+                  >
+                    {(['easy', 'balanced', 'hard', 'custom'] as DifficultyPreset[]).map((d) => (
+                      <option key={d} value={d}>
+                        {DIFFICULTY_LABELS[d]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field">
                   <label htmlFor="create-timer">Turn Timer</label>
                   <select
                     id="create-timer"
                     className="select"
                     value={turnTimer}
-                    onChange={(e) => setTurnTimer(Number(e.target.value))}
+                    onChange={(e) => {
+                      const nextSec = Number(e.target.value);
+                      setTurnTimer(nextSec);
+                      if (difficulty !== 'custom' && DIFFICULTY_TIMER_SECONDS[difficulty] !== nextSec) {
+                        setDifficulty('custom');
+                      }
+                    }}
                   >
                     {[30, 45, 60, 90].map((s) => (
                       <option key={s} value={s}>

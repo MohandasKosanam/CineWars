@@ -735,12 +735,17 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
       {/* Central Play Area */}
       <main className="arena-center">
         {(connState ?? (connected ? 'online' : 'reconnecting')) !== 'online' && (
-          <div style={{ marginBottom: 4 }}>
+          <div style={{ marginBottom: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
             <ConnectionStatusPill
               connState={connState ?? (connected ? 'online' : 'reconnecting')}
               latencyMs={latencyMs}
               onRetry={onRetryConnection}
             />
+            {(connState === 'reconnecting' || connState === 'offline') && (
+              <span className="arena-pill" role="status" aria-live="polite" style={{ fontSize: 11 }}>
+                Showing last synced state · actions paused until connection restores
+              </span>
+            )}
           </div>
         )}
         {/* Turn Status + Synchronized Server Timer */}
@@ -959,18 +964,31 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             {canPlay && selectedCard ? (
               <button
                 className="btn btn-primary btn-sm"
-                disabled={connState === 'offline' || actionBusy}
+                disabled={connState === 'offline' || connState === 'reconnecting' || actionBusy}
                 onClick={() => onPlayCard(selectedCard.id)}
               >
-                {connState === 'offline' ? 'Offline' : `Play ${selectedCard.name}`}
+                {connState === 'offline'
+                  ? 'Temporarily offline'
+                  : connState === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : `Play ${selectedCard.name}`}
               </button>
             ) : canPlay ? (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={onDrawPass}
-                disabled={connState === 'offline' || actionBusy || (snapshot.deckCount === 0 && snapshot.discardCount === 0)}
+                disabled={
+                  connState === 'offline' ||
+                  connState === 'reconnecting' ||
+                  actionBusy ||
+                  (snapshot.deckCount === 0 && snapshot.discardCount === 0)
+                }
               >
-                {connState === 'offline' ? 'Offline' : 'Draw & Pass'}
+                {connState === 'offline'
+                  ? 'Temporarily offline'
+                  : connState === 'reconnecting'
+                    ? 'Reconnecting…'
+                    : 'Draw & Pass'}
               </button>
             ) : null}
           </div>

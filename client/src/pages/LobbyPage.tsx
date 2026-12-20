@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { Check, Copy, Link2, LogOut, Play, Settings, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
-import type { ConnectionState, PublicGameSnapshot, RoomSettings } from '../types';
+import {
+  DIFFICULTY_LABELS,
+  DIFFICULTY_TIMER_SECONDS,
+  type ConnectionState,
+  type DifficultyPreset,
+  type PublicGameSnapshot,
+  type RoomSettings,
+} from '../types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ConnectionStatusPill, formatPresenceLabel, presenceColor } from '../components/ConnectionBanner';
 import { Starfield } from '../components/Starfield';
@@ -266,6 +273,27 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
         {/* Match Settings */}
         <section className="lobby-settings-grid">
+          <div className="field">
+            <label htmlFor="lobby-difficulty">Difficulty</label>
+            <select
+              id="lobby-difficulty"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.difficulty ?? 'balanced'}
+              onChange={(e) => {
+                const next = e.target.value as DifficultyPreset;
+                onUpdateSettings(
+                  next === 'custom'
+                    ? { difficulty: 'custom' }
+                    : { difficulty: next, turnTimerSeconds: DIFFICULTY_TIMER_SECONDS[next] }
+                );
+              }}
+            >
+              {(['easy', 'balanced', 'hard', 'custom'] as DifficultyPreset[]).map((d) => (
+                <option key={d} value={d}>{DIFFICULTY_LABELS[d]}</option>
+              ))}
+            </select>
+          </div>
           <div className="field">
             <label htmlFor="lobby-timer">Turn Timer</label>
             <select

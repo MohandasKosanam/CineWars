@@ -142,10 +142,27 @@ export interface PublicXClassPlayerState {
   partyChallengeQueued: boolean;
 }
 
+export type DifficultyPreset = 'easy' | 'balanced' | 'hard' | 'custom';
+
+/** Provisional defaults. Difficulty presets only set the turn timer. */
+export const DIFFICULTY_TIMER_SECONDS: Record<Exclude<DifficultyPreset, 'custom'>, number> = {
+  easy: 90,
+  balanced: 45,
+  hard: 30,
+};
+
+export const DIFFICULTY_LABELS: Record<DifficultyPreset, string> = {
+  easy: 'Easy (90s)',
+  balanced: 'Balanced (45s)',
+  hard: 'Hard (30s)',
+  custom: 'Custom timer',
+};
+
 export interface RoomSettings {
   maxPlayers: number;
   startingHandSize: number;
   turnTimerSeconds: number;
+  difficulty: DifficultyPreset;
   challengeWindowSeconds: number;
   gameMode: 'classic' | 'quick';
   gameLevel: GameLevel;
@@ -252,6 +269,7 @@ export interface PublicGameSnapshot {
   persistence?: {
     backend: 'neon-postgres' | 'upstash-redis' | 'memory';
     persistent: boolean;
+    realtime?: 'long-lived' | 'serverless' | 'memory';
   };
   matchId: string | null;
   phase: GamePhase;

@@ -45,7 +45,7 @@ async function withCluster<T>(
   const store = new SimulatedPersistentStore();
   const instances: RoomManager[] = [];
   const makeInstance = () => {
-    const rm = new RoomManager(movieDb, () => {}, xclassDb, store);
+    const rm = new RoomManager(movieDb, () => {}, xclassDb, store, { singleInstance: false });
     instances.push(rm);
     return rm;
   };
@@ -285,9 +285,9 @@ test('CW-007 5-state presence transitions distinguish online, unstable, reconnec
       'reconnecting'
     );
 
-    // After 15s disconnected -> offline
+    // After grace window expires -> offline
     await rm.mutateRoomAsync(code, (r) => {
-      r.players[0].disconnectedAt = Date.now() - 15_000;
+      r.players[0].disconnectedAt = Date.now() - (CONFIG.presenceReconnectGraceMs + 5_000);
       r.bumpRevision();
     });
     const offline = await rm.syncRoomAsync(code, created.sessionToken);

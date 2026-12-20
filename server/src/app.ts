@@ -11,6 +11,7 @@ import { z } from 'zod';
 import crypto from 'node:crypto';
 import { CONFIG } from './config.js';
 import { MovieDatabase } from './db/movieDb.js';
+import { closePostgresPool } from './db/postgres.js';
 import { createRoomStoreFromEnv } from './db/roomStore.js';
 import { XClassDatabase } from './db/xclassDb.js';
 import { getDeckStats, getDeckWithOverrides, savePortraitOverride } from './game/deck.js';
@@ -946,6 +947,7 @@ export function shutdown() {
   roomManager.dispose();
   movieDb.close();
   xclassDb.close();
+  void closePostgresPool();
   server.close(() => process.exit(0));
 }
 

@@ -1,7 +1,11 @@
 import type { PersistedRoomState } from '../types.js';
+import { getPostgresPool } from './postgres.js';
+import { PostgresRoomStore } from './postgresRoomStore.js';
+
+export type RoomStoreBackend = 'neon-postgres' | 'upstash-redis' | 'memory';
 
 export interface RoomStore {
-  readonly backendName: 'upstash-redis' | 'memory';
+  readonly backendName: RoomStoreBackend;
   readonly isPersistent: boolean;
   get(code: string): Promise<PersistedRoomState | null>;
   getRevision(code: string): Promise<{ revision: number; deadlineAt: number | null } | null>;
@@ -226,6 +230,12 @@ export class UpstashRedisRoomStore implements RoomStore {
 }
 
 export function createRoomStoreFromEnv(): RoomStore {
+  // 1. Founder-selected primary datastore: Neon PostgreSQL (pooled connection via DATABASE_URL / POSTGRES_URL)
+  const pgPool = getPostgresPool();
+  if (pgPool) {
+    return new PostgresRoomStore(pgPool);
+  }
+  // 2. Optional Upstash Redis REST fallback (also accepts Vercel KV aliases)
   const url =
     process.env.UPSTASH_REDIS_REST_URL?.trim() ||
     process.env.KV_REST_API_URL?.trim() ||
@@ -237,5 +247,6 @@ export function createRoomStoreFromEnv(): RoomStore {
   if (url && token) {
     return new UpstashRedisRoomStore(url, token);
   }
+  // 3. Local dev / single-node fallback
   return new InMemoryRoomStore();
 }

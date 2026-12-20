@@ -322,7 +322,7 @@ export interface PublicGameSnapshot {
   roomCode: string;
   stateRevision: number;
   persistence?: {
-    backend: 'upstash-redis' | 'memory';
+    backend: 'neon-postgres' | 'upstash-redis' | 'memory';
     persistent: boolean;
   };
   matchId: string | null;

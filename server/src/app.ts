@@ -293,10 +293,16 @@ app.get('/api/ready', async (_req, res) => {
     logEvent('error', 'ready_xclass_db_failed', { instanceId: INSTANCE_ID, err: String(err) });
   }
 
-  let dbCheck: { ok: boolean; latencyMs?: number; backend: string; persistent: boolean } = {
-    ok: true,
+  const requirePersistent =
+    process.env.REQUIRE_PERSISTENT_STORE === '1' ||
+    process.env.VERCEL_ENV === 'production' ||
+    (CONFIG.env === 'production' && process.env.ALLOW_IN_MEMORY_FALLBACK !== '1');
+
+  let dbCheck: { ok: boolean; latencyMs?: number; backend: string; persistent: boolean; reason?: string } = {
+    ok: !requirePersistent || persistence.persistent,
     backend: persistence.backend,
     persistent: persistence.persistent,
+    ...(!persistence.persistent && requirePersistent ? { reason: 'PERSISTENT_STORE_REQUIRED' } : {}),
   };
   const pool = getPostgresPool();
   if (pool) {
@@ -306,8 +312,16 @@ app.get('/api/ready', async (_req, res) => {
       dbCheck = { ok: true, latencyMs: Date.now() - t0, backend: 'neon-postgres', persistent: true };
     } catch (err) {
       logEvent('error', 'ready_postgres_failed', { instanceId: INSTANCE_ID, err: err instanceof Error ? err.message : 'ping failed' });
-      dbCheck = { ok: false, latencyMs: Date.now() - t0, backend: 'neon-postgres', persistent: true };
+      dbCheck = {
+        ok: false,
+        latencyMs: Date.now() - t0,
+        backend: 'neon-postgres',
+        persistent: true,
+        reason: 'POSTGRES_UNREACHABLE',
+      };
     }
+  } else if (requirePersistent && !persistence.persistent) {
+    logEvent('error', 'persistent_store_missing', { instanceId: INSTANCE_ID, backend: persistence.backend });
   }
 
   const ready = movieOk && xclassOk && dbCheck.ok;

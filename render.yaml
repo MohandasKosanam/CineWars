@@ -16,6 +16,8 @@ services:
         value: production
       - key: SINGLE_INSTANCE
         value: "1"
+      - key: REQUIRE_PERSISTENT_STORE
+        value: "1"
       - key: TRUST_PROXY
         value: "1"
       - key: CLIENT_ORIGIN

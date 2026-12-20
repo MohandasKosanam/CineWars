@@ -4,6 +4,7 @@ import { cineAudio } from './lib/audio';
 import { clearSeenEffects, hasEffectBeenSeen, markEffectSeen } from './lib/effectDedup';
 import { cineHaptics } from './lib/haptics';
 import { loadPreferences, loadSession, savePreferences, saveSession } from './lib/preferences';
+import { startBackendReadinessProbe } from './lib/readinessProbe';
 import { forceReconnectSocket, getSocket } from './lib/socket';
 import type {
   ActiveSession,
@@ -124,51 +125,23 @@ export const App: React.FC = () => {
 
   // Backend readiness probe for Render cold starts (only shows cinematic overlay after 1.2s on Landing page)
   useEffect(() => {
-    if (snapshotRef.current) {
-      setBackendStatus('ready');
-      setShowWakeGate(false);
-      return;
-    }
-    let cancelled = false;
-    const startedAt = Date.now();
-    const showTimer = window.setTimeout(() => {
-      if (!cancelled && !snapshotRef.current) setShowWakeGate(true);
-    }, 1200);
-    const tickTimer = window.setInterval(() => {
-      if (!cancelled) setWakeElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-
-    const probe = async () => {
-      for (let attempt = 0; attempt < 18 && !cancelled; attempt++) {
-        try {
-          const ctrl = new AbortController();
-          const t = window.setTimeout(() => ctrl.abort(), 8000);
-          const res = await fetch('/api/ready', { cache: 'no-store', signal: ctrl.signal });
-          window.clearTimeout(t);
-          if (res.ok) {
-            if (!cancelled) {
-              setBackendStatus('ready');
-              setShowWakeGate(false);
-            }
-            return;
-          }
-        } catch {
-          // Render cold start or transient network hiccup; keep retrying gently
-        }
-        await new Promise((r) => setTimeout(r, Math.min(3500, 1200 + attempt * 400)));
-      }
-      if (!cancelled && !snapshotRef.current) {
+    return startBackendReadinessProbe({
+      hasSnapshot: () => Boolean(snapshotRef.current),
+      onReady: () => {
+        setBackendStatus('ready');
+        setShowWakeGate(false);
+      },
+      onShow: () => {
+        setShowWakeGate(true);
+      },
+      onElapsed: (elapsedSec) => {
+        setWakeElapsedSec(elapsedSec);
+      },
+      onDown: () => {
         setBackendStatus('down');
         setShowWakeGate(true);
-      }
-    };
-
-    void probe();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(showTimer);
-      window.clearInterval(tickTimer);
-    };
+      },
+    });
   }, [wakeAttempt]);
 
   // Clear transient action errors automatically

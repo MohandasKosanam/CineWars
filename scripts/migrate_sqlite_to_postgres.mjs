@@ -94,8 +94,19 @@ async function main() {
 
   const { Pool } = require(path.join(PROJECT_ROOT, 'server', 'node_modules', 'pg'));
   const needsSsl = !/localhost|127\.0\.0\.1/i.test(dbUrl);
+  let normalizedUrl = dbUrl;
+  if (needsSsl) {
+    try {
+      const u = new URL(dbUrl);
+      const mode = u.searchParams.get('sslmode');
+      if (mode === 'require' || mode === 'prefer' || mode === 'verify-ca') {
+        u.searchParams.set('sslmode', 'verify-full');
+      }
+      normalizedUrl = u.toString();
+    } catch { /* keep raw */ }
+  }
   const pool = new Pool({
-    connectionString: dbUrl,
+    connectionString: normalizedUrl,
     max: 3,
     ssl: needsSsl ? { rejectUnauthorized: true } : undefined,
   });

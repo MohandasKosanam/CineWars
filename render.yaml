@@ -7,13 +7,15 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm install && npm --prefix server install && npm --prefix server run build
+    buildCommand: npm install --include=dev && npm --prefix server install --include=dev && npm --prefix server run build
     startCommand: node server/dist/index.js
     healthCheckPath: /api/ready
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NPM_CONFIG_PRODUCTION
+        value: "false"
       - key: SINGLE_INSTANCE
         value: "1"
       - key: REQUIRE_PERSISTENT_STORE

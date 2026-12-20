@@ -11,15 +11,31 @@ export function getPostgresUrlFromEnv(): string {
   );
 }
 
+function normalizePostgresUrl(rawUrl: string): { url: string; isLocal: boolean } {
+  const isLocal = /localhost|127\.0\.0\.1/i.test(rawUrl);
+  if (isLocal) return { url: rawUrl, isLocal };
+  try {
+    const parsed = new URL(rawUrl);
+    // Avoid pg-connection-string future sslmode=require semantics warning while enforcing full TLS verification.
+    const mode = parsed.searchParams.get('sslmode');
+    if (mode === 'require' || mode === 'prefer' || mode === 'verify-ca') {
+      parsed.searchParams.set('sslmode', 'verify-full');
+    }
+    return { url: parsed.toString(), isLocal };
+  } catch {
+    return { url: rawUrl, isLocal };
+  }
+}
+
 /**
- * Shared connection-pooled pg.Pool tuned for Neon PostgreSQL + Vercel Fluid Compute.
- * Uses strict TLS for remote hosts and keeps pool size small to respect serverless limits.
+ * Shared connection-pooled pg.Pool tuned for Neon PostgreSQL + Render persistent backend.
+ * Uses strict TLS (verify-full) for remote hosts and keeps pool size small.
  */
 export function getPostgresPool(): Pool | null {
-  const url = getPostgresUrlFromEnv();
-  if (!url) return null;
+  const rawUrl = getPostgresUrlFromEnv();
+  if (!rawUrl) return null;
   if (!sharedPool) {
-    const isLocal = /localhost|127\.0\.0\.1/i.test(url);
+    const { url, isLocal } = normalizePostgresUrl(rawUrl);
     sharedPool = new Pool({
       connectionString: url,
       max: process.env.VERCEL ? 4 : 8,

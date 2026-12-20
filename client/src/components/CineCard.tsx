@@ -389,13 +389,16 @@ export const CineCard: React.FC<CineCardProps> = ({
         className={`cw-card is-back ${selected ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''} ${className}`}
         aria-label="CineWars card back"
       >
-        <img
-          src="/assets/card-back.png"
-          alt=""
-          className="cw-card-back-img"
-          draggable={false}
-          decoding="async"
-        />
+        <picture>
+          <source srcSet="/assets/card-back.webp" type="image/webp" />
+          <img
+            src="/assets/card-back.png"
+            alt=""
+            className="cw-card-back-img"
+            draggable={false}
+            decoding="async"
+          />
+        </picture>
       </article>
     );
   }

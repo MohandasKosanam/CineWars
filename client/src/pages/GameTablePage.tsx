@@ -717,7 +717,10 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
               <div className="opponent-mini-hand" aria-hidden="true">
                 {Array.from({ length: miniCount }).map((_, idx) => (
                   <div className="opponent-mini-card" key={idx}>
-                    <img src="/assets/card-back.png" alt="" draggable={false} />
+                    <picture>
+                      <source srcSet="/assets/card-back.webp" type="image/webp" />
+                      <img src="/assets/card-back.png" alt="" draggable={false} decoding="async" />
+                    </picture>
                   </div>
                 ))}
               </div>

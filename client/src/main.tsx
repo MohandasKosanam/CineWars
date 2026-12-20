@@ -24,7 +24,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>
 );
 
-// Register minimal offline-shell PWA service worker cleanly in production
+// Register minimal offline-shell PWA service worker with safe update checks (CW-009)
 if (
   import.meta.env.PROD &&
   typeof window !== 'undefined' &&
@@ -32,6 +32,25 @@ if (
   (window.location.protocol === 'https:' || window.location.hostname === 'localhost')
 ) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => {
+        reg.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            reg.update().catch(() => {});
+          }
+        });
+        reg.addEventListener('updatefound', () => {
+          const next = reg.installing;
+          if (!next) return;
+          next.addEventListener('statechange', () => {
+            if (next.state === 'installed' && navigator.serviceWorker.controller) {
+              next.postMessage('SKIP_WAITING');
+            }
+          });
+        });
+      })
+      .catch(() => {});
   });
 }

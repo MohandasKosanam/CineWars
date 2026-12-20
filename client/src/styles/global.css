@@ -540,6 +540,12 @@ a {
   }
 }
 
+@keyframes cw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* Balanced lobby settings grid (4 across desktop, 2x2 mobile) */
 .lobby-settings-grid {
   padding: 18px 20px;

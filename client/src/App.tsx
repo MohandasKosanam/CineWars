@@ -16,6 +16,7 @@ import type {
   XClassHintType,
   XClassSettings,
 } from './types';
+import { BackendWakeGate } from './components/BackendWakeGate';
 import { ExitConfirmModal } from './components/ConnectionBanner';
 import { RulesModal } from './components/RulesModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
@@ -53,6 +54,10 @@ export const App: React.FC = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [showXClassSettings, setShowXClassSettings] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [backendStatus, setBackendStatus] = useState<'checking' | 'ready' | 'down'>('checking');
+  const [showWakeGate, setShowWakeGate] = useState(false);
+  const [wakeElapsedSec, setWakeElapsedSec] = useState(0);
+  const [wakeAttempt, setWakeAttempt] = useState(0);
   const [initialJoinCode, setInitialJoinCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const join = params.get('join');
@@ -116,6 +121,55 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
   }, []);
+
+  // Backend readiness probe for Render cold starts (only shows cinematic overlay after 1.2s on Landing page)
+  useEffect(() => {
+    if (snapshotRef.current) {
+      setBackendStatus('ready');
+      setShowWakeGate(false);
+      return;
+    }
+    let cancelled = false;
+    const startedAt = Date.now();
+    const showTimer = window.setTimeout(() => {
+      if (!cancelled && !snapshotRef.current) setShowWakeGate(true);
+    }, 1200);
+    const tickTimer = window.setInterval(() => {
+      if (!cancelled) setWakeElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+
+    const probe = async () => {
+      for (let attempt = 0; attempt < 18 && !cancelled; attempt++) {
+        try {
+          const ctrl = new AbortController();
+          const t = window.setTimeout(() => ctrl.abort(), 8000);
+          const res = await fetch('/api/ready', { cache: 'no-store', signal: ctrl.signal });
+          window.clearTimeout(t);
+          if (res.ok) {
+            if (!cancelled) {
+              setBackendStatus('ready');
+              setShowWakeGate(false);
+            }
+            return;
+          }
+        } catch {
+          // Render cold start or transient network hiccup; keep retrying gently
+        }
+        await new Promise((r) => setTimeout(r, Math.min(3500, 1200 + attempt * 400)));
+      }
+      if (!cancelled && !snapshotRef.current) {
+        setBackendStatus('down');
+        setShowWakeGate(true);
+      }
+    };
+
+    void probe();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(showTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, [wakeAttempt]);
 
   // Clear transient action errors automatically
   useEffect(() => {
@@ -1079,6 +1133,17 @@ export const App: React.FC = () => {
   // Minimalist CineWars Landing Page (with prominent Resume Game banner when recoverable session exists)
   return (
     <>
+      {showWakeGate && !snapshot && (
+        <BackendWakeGate
+          elapsedSec={wakeElapsedSec}
+          failed={backendStatus === 'down'}
+          onRetry={() => {
+            setBackendStatus('checking');
+            setWakeElapsedSec(0);
+            setWakeAttempt((n) => n + 1);
+          }}
+        />
+      )}
       <LandingPage
         cards={cards}
         prefs={prefs}

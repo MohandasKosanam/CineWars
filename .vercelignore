@@ -1,0 +1,7 @@
+# Never upload or deploy backend/serverless files to Vercel (frontend-only host).
+api/
+server/
+database/
+data/
+scripts/
+docs/

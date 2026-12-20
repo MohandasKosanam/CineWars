@@ -18,7 +18,7 @@ await esbuild.build({
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  outfile: path.join(root, 'api', 'index.js'),
+  outfile: path.join(root, 'api', 'server.js'),
   legalComments: 'none',
   logLevel: 'info',
   // Optional native add-ons that ws / engine.io try to load inside try/catch

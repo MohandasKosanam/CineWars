@@ -6,7 +6,7 @@ node_modules/
 # Built output
 client/dist/
 server/dist/
-api/
+api/server.js
 .vercel/
 
 # Runtime database files

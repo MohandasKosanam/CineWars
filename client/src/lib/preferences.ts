@@ -67,6 +67,8 @@ export function loadSession(): ActiveSession | null {
         roomCode: parsed.roomCode,
         playerId: parsed.playerId,
         sessionToken: parsed.sessionToken,
+        ...(typeof parsed.recoveryCode === 'string' ? { recoveryCode: parsed.recoveryCode } : {}),
+        ...(typeof parsed.playerName === 'string' ? { playerName: parsed.playerName } : {}),
       };
     }
     return null;

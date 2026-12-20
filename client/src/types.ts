@@ -165,11 +165,16 @@ export type GamePhase =
   | 'party_intermission'
   | 'finished';
 
+export type ConnectionState = 'online' | 'unstable' | 'reconnecting' | 'offline' | 'left';
+
 export interface PublicPlayer {
   id: string;
   name: string;
   avatar: string;
   connected: boolean;
+  connectionState?: ConnectionState;
+  disconnectedAt?: number | null;
+  lastRttMs?: number | null;
   ready: boolean;
   isHost: boolean;
   seatIndex: number;
@@ -243,6 +248,11 @@ export interface GameEvent {
 
 export interface PublicGameSnapshot {
   roomCode: string;
+  stateRevision?: number;
+  persistence?: {
+    backend: 'upstash-redis' | 'memory';
+    persistent: boolean;
+  };
   matchId: string | null;
   phase: GamePhase;
   settings: RoomSettings;
@@ -331,6 +341,8 @@ export interface ActiveSession {
   roomCode: string;
   playerId: string;
   sessionToken: string;
+  recoveryCode?: string;
+  playerName?: string;
 }
 
 export const CATEGORY_LABELS: Record<CardCategory, string> = {

@@ -7,14 +7,27 @@ export function getSocket(): Socket {
     socketInstance = io('/', {
       path: '/api/socket.io',
       autoConnect: true,
-      transports: ['websocket', 'polling'],
+      // Polling first connects reliably through mobile carrier NATs & serverless gateways, then upgrades to WS
+      transports: ['polling', 'websocket'],
       reconnection: true,
       reconnectionAttempts: Infinity,
-      reconnectionDelay: 800,
-      reconnectionDelayMax: 4000,
+      reconnectionDelay: 600,
+      reconnectionDelayMax: 6000,
+      randomizationFactor: 0.4,
+      timeout: 10000,
     });
   }
   return socketInstance;
+}
+
+/**
+ * Forces an immediate reconnect after Wi-Fi <-> mobile data switch or browser resume.
+ */
+export function forceReconnectSocket(): void {
+  const s = getSocket();
+  if (!s.connected) {
+    s.connect();
+  }
 }
 
 export function disconnectSocket(): void {

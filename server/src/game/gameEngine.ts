@@ -6,10 +6,12 @@ import {
   generateId,
   hashToken,
   maskMovieTitle,
+  safeHashEqual,
   sanitizeAvatar,
   sanitizeManualPrompt,
   sanitizeMovieTitle,
   sanitizePlayerName,
+  sanitizeRecoveryCode,
   secureShuffle,
 } from './sanitizer.js';
 import {
@@ -25,11 +27,15 @@ import {
   DEFAULT_XCLASS_SETTINGS,
   type ActionResult,
   type CardDefinition,
+  type ConnectionState,
   type GameEvent,
   type GamePhase,
   type PartyHistoryEntry,
   type PartyOfferState,
   type PendingSubmission,
+  type PersistedActionRecord,
+  type PersistedRoomState,
+  type PersistedXClassPlayerState,
   type PlayerRecord,
   type PrivateHintResult,
   type PublicGameSnapshot,
@@ -92,6 +98,10 @@ export class GameRoom {
   private eventSeq = 0;
   private events: GameEvent[] = [];
   private lastEffect: PublicGameSnapshot['lastEffect'] = null;
+  public stateRevision = 1;
+  private processedActions: PersistedActionRecord[] = [];
+  public disableLocalTimers = false;
+  public persistenceInfo: PublicGameSnapshot['persistence'] = { backend: 'memory', persistent: false };
 
   private readonly movieDb: MovieDatabase;
   private readonly xclassDb?: XClassDatabase;
@@ -185,6 +195,7 @@ export class GameRoom {
     this.clearTimer();
     this.turnDurationMs = durationMs;
     this.deadlineAt = Date.now() + durationMs;
+    if (this.disableLocalTimers) return;
     this.activeTimer = setTimeout(() => {
       this.activeTimer = null;
       handler();
@@ -216,8 +227,51 @@ export class GameRoom {
   }
 
   private emit(): void {
+    this.stateRevision += 1;
     this.touch();
     this.onChange(this);
+  }
+
+  public bumpRevision(): void {
+    this.stateRevision += 1;
+    this.touch();
+  }
+
+  /**
+   * Idempotency wrapper keyed by client-generated actionId so HTTP/WS retries,
+   * reconnects, or double-taps NEVER execute a mutation twice.
+   */
+  public runIdempotent<T extends ActionResult>(actionId: string | undefined, fn: () => T): T {
+    const clean = typeof actionId === 'string' ? actionId.trim().slice(0, 64) : '';
+    if (!clean) return fn();
+    const existing = this.processedActions.find((r) => r.id === clean);
+    if (existing) {
+      return { ...existing.result, replayed: true } as T;
+    }
+    const res = fn();
+    this.processedActions.push({ id: clean, result: { ok: res.ok, error: res.error, code: res.code }, ts: Date.now() });
+    if (this.processedActions.length > 140) {
+      this.processedActions = this.processedActions.slice(-140);
+    }
+    return res;
+  }
+
+  /**
+   * Durable server-side timer evaluator safe to invoke on ANY serverless instance.
+   * Returns true if a timeout transition executed.
+   */
+  public advanceIfExpired(now = Date.now()): boolean {
+    if (this.deadlineAt === null || now < this.deadlineAt) return false;
+    if (this.phase === 'lobby' || this.phase === 'finished') return false;
+    const prevRev = this.stateRevision;
+    if (this.phase === 'challenge_window') {
+      this.resolveUnchallengedSubmission();
+    } else if (this.phase === 'manual_verification') {
+      this.resolveManualVerification();
+    } else {
+      this.handleTurnTimeout();
+    }
+    return this.stateRevision !== prevRev;
   }
 
   private findPlayer(playerId: string): PlayerRecord | undefined {
@@ -227,7 +281,30 @@ export class GameRoom {
   public authenticatePlayer(sessionToken: string): PlayerRecord | undefined {
     if (!sessionToken || typeof sessionToken !== 'string') return undefined;
     const h = hashToken(sessionToken);
-    return this.players.find((p) => p.tokenHash === h);
+    return this.players.find((p) => !p.permanentlyLeft && safeHashEqual(p.tokenHash, h));
+  }
+
+  public authenticateByRecoveryCode(rawName: unknown, rawRecoveryCode: unknown): PlayerRecord | undefined {
+    const nameCheck = sanitizePlayerName(rawName);
+    const code = sanitizeRecoveryCode(rawRecoveryCode);
+    if (!nameCheck.ok || !code) return undefined;
+    const expectedHash = hashToken(code);
+    return this.players.find(
+      (p) =>
+        !p.permanentlyLeft &&
+        p.name.toLowerCase() === nameCheck.value.toLowerCase() &&
+        typeof p.recoveryCodeHash === 'string' &&
+        safeHashEqual(p.recoveryCodeHash, expectedHash)
+    );
+  }
+
+  public rotatePlayerSession(playerId: string, newSessionToken: string): boolean {
+    const p = this.findPlayer(playerId);
+    if (!p || p.permanentlyLeft) return false;
+    p.tokenHash = hashToken(newSessionToken);
+    p.lastSeenAt = Date.now();
+    this.emit();
+    return true;
   }
 
   public addPlayer(
@@ -235,7 +312,8 @@ export class GameRoom {
     rawAvatar: unknown,
     sessionToken: string,
     socketId: string | null = null,
-    isHost = false
+    isHost = false,
+    recoveryCodeHash?: string
   ): { ok: true; player: PlayerRecord } | { ok: false; error: string; code: string } {
     if (this.phase !== 'lobby') {
       return { ok: false, error: 'Match has already started.', code: 'MATCH_STARTED' };
@@ -262,8 +340,12 @@ export class GameRoom {
       name: uniqueName,
       avatar: sanitizeAvatar(rawAvatar),
       tokenHash: hashToken(sessionToken),
+      ...(recoveryCodeHash ? { recoveryCodeHash } : {}),
       socketId,
       connected: true,
+      disconnectedAt: null,
+      permanentlyLeft: false,
+      lastRttMs: null,
       ready: isHost,
       isHost,
       seatIndex,
@@ -290,17 +372,83 @@ export class GameRoom {
     return { ok: true, player };
   }
 
+  public computeConnectionState(p: PlayerRecord, now = Date.now()): ConnectionState {
+    if (p.permanentlyLeft) return 'left';
+    if (p.connected) {
+      if (typeof p.lastRttMs === 'number' && p.lastRttMs > 700) return 'unstable';
+      return 'online';
+    }
+    const since = p.disconnectedAt ?? p.lastSeenAt;
+    // 12-second grace window avoids flickering offline badges during Wi-Fi <-> mobile data handoff
+    return now - since < 12_000 ? 'reconnecting' : 'offline';
+  }
+
+  public recordHeartbeat(playerId: string, rttMs?: number | null): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || p.permanentlyLeft) return { ok: false, error: 'Player not found.' };
+    const now = Date.now();
+    const wasDisconnected = !p.connected;
+    p.lastSeenAt = now;
+    p.connected = true;
+    p.disconnectedAt = null;
+    const prevUnstable = typeof p.lastRttMs === 'number' && p.lastRttMs > 700;
+    if (typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs >= 0 && rttMs < 30_000) {
+      p.lastRttMs = Math.round(rttMs);
+    }
+    const nowUnstable = typeof p.lastRttMs === 'number' && p.lastRttMs > 700;
+    if (wasDisconnected) {
+      this.pushEvent('player_reconnected', `${p.name} reconnected.`, {
+        actorId: p.id,
+        actorName: p.name,
+      });
+      this.emit();
+    } else if (prevUnstable !== nowUnstable) {
+      // Persist & broadcast only on real online <-> unstable transition (zero steady-state churn!)
+      this.emit();
+    } else {
+      this.touch();
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Temporary exit: marks player as disconnected/recoverable while preserving
+   * exact seat, hand, XClass keys, cooldowns, and active match state.
+   */
+  public tempExitPlayer(playerId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || p.permanentlyLeft) return { ok: true };
+    p.socketId = null;
+    p.connected = false;
+    p.disconnectedAt = Date.now();
+    p.lastSeenAt = Date.now();
+    this.pushEvent('player_left', `${p.name} stepped out (seat held for rejoin).`, {
+      actorId: p.id,
+      actorName: p.name,
+    });
+    if (p.isHost && (this.phase === 'lobby' || this.phase === 'finished')) {
+      this.reassignHostIfNeeded(p.id);
+    }
+    this.emit();
+    return { ok: true };
+  }
+
   public setPlayerSocket(
     playerId: string,
     socketId: string | null,
     opts?: { emit?: boolean }
   ): void {
     const p = this.findPlayer(playerId);
-    if (!p) return;
+    if (!p || p.permanentlyLeft) return;
     const wasDisconnected = !p.connected;
     p.socketId = socketId;
     p.connected = socketId !== null;
     p.lastSeenAt = Date.now();
+    if (p.connected) {
+      p.disconnectedAt = null;
+    } else if (!p.disconnectedAt) {
+      p.disconnectedAt = Date.now();
+    }
     if (p.connected && wasDisconnected) {
       this.pushEvent('player_reconnected', `${p.name} reconnected.`, {
         actorId: p.id,
@@ -1672,8 +1820,11 @@ export class GameRoom {
         ? Math.max(1, Math.round((this.matchEndedAt - this.matchStartedAt) / 1000))
         : null;
 
+    const now = Date.now();
     return {
       roomCode: this.code,
+      stateRevision: this.stateRevision,
+      persistence: this.persistenceInfo,
       matchId: this.matchId,
       phase: this.phase,
       settings: this.settings,
@@ -1682,6 +1833,9 @@ export class GameRoom {
         name: p.name,
         avatar: p.avatar,
         connected: p.connected,
+        connectionState: this.computeConnectionState(p, now),
+        disconnectedAt: p.disconnectedAt ?? null,
+        lastRttMs: p.lastRttMs ?? null,
         ready: p.ready,
         isHost: p.isHost,
         seatIndex: p.seatIndex,
@@ -2428,6 +2582,157 @@ export class GameRoom {
    *   opponents do NOT see the reserved card identity or typo suggestion answers.
    * - Strips internal source_url metadata from client snapshots.
    */
+  public toPersistedState(): PersistedRoomState {
+    const xclassPlayers: Array<[string, PersistedXClassPlayerState]> = [];
+    for (const [id, st] of this.xclassPlayers.entries()) {
+      xclassPlayers.push([
+        id,
+        {
+          keysRemaining: st.keysRemaining,
+          restoresUsed: st.restoresUsed,
+          cooldownTurnsLeft: st.cooldownTurnsLeft,
+          partyChallengeQueued: st.partyChallengeQueued,
+          hintSession: st.hintSession
+            ? {
+                centerCardId: st.hintSession.centerCardId,
+                targetCardId: st.hintSession.targetCardId,
+                movieId: st.hintSession.movieId,
+                year: st.hintSession.year,
+                maskedTitle: st.hintSession.maskedTitle,
+                revealedTypes: [...st.hintSession.revealedTypes],
+              }
+            : null,
+          seenHintRequestIds: [...st.seenHintRequestIds.entries()],
+          privateHints: [...st.privateHints],
+        },
+      ]);
+    }
+
+    return {
+      code: this.code,
+      createdAt: this.createdAt,
+      lastActivityAt: this.lastActivityAt,
+      stateRevision: this.stateRevision,
+      settings: this.settings,
+      matchId: this.matchId,
+      phase: this.phase,
+      players: this.players.map(({ socketId: _s, ...rest }) => rest),
+      deck: this.deck,
+      discardPile: this.discardPile,
+      centerCard: this.centerCard,
+      previousCenterCard: this.previousCenterCard,
+      lastPlayedCard: this.lastPlayedCard,
+      lastMovieConnection: this.lastMovieConnection,
+      activePlayerId: this.activePlayerId,
+      direction: this.direction,
+      climaxActiveForNext: this.climaxActiveForNext,
+      doubleTakeRemaining: this.doubleTakeRemaining,
+      deadlineAt: this.deadlineAt,
+      turnDurationMs: this.turnDurationMs,
+      pendingSubmission: this.pendingSubmission,
+      directorsCutOptions: this.directorsCutOptions,
+      turnNumber: this.turnNumber,
+      totalChallenges: this.totalChallenges,
+      specialCardsPlayed: this.specialCardsPlayed,
+      matchStartedAt: this.matchStartedAt,
+      matchEndedAt: this.matchEndedAt,
+      winnerId: this.winnerId,
+      eventSeq: this.eventSeq,
+      events: this.events.slice(-80),
+      lastEffect: this.lastEffect,
+      processedActions: this.processedActions.slice(-140),
+      xclassSettingsRevision: this.xclassSettingsRevision,
+      xclassPlayers,
+      xclassSeenPromptIds: [...this.xclassSeenPromptIds],
+      xclassRecentPromptIds: [...this.xclassRecentPromptIds],
+      xclassRecentFamilies: [...this.xclassRecentFamilies],
+      xclassRecentCelebrities: [...this.xclassRecentCelebrities],
+      xclassHistory: [...this.xclassHistory],
+      activePartyOffer: this.activePartyOffer,
+      postMatchPartyOffer: this.postMatchPartyOffer,
+      pendingNextSkipCount: this.pendingNextSkipCount,
+      pendingPrevPlayerId: this.pendingPrevPlayerId,
+    };
+  }
+
+  public static fromPersistedState(
+    state: PersistedRoomState,
+    movieDb: MovieDatabase,
+    onChange: SnapshotCallback,
+    xclassDb?: XClassDatabase,
+    opts?: { disableLocalTimers?: boolean; persistenceInfo?: PublicGameSnapshot['persistence'] }
+  ): GameRoom {
+    const room = new GameRoom(state.code, state.settings, movieDb, onChange, xclassDb);
+    room.events = [];
+    (room as unknown as { createdAt: number }).createdAt = state.createdAt;
+    room.lastActivityAt = state.lastActivityAt;
+    room.stateRevision = state.stateRevision;
+    room.settings = room.normalizeSettings(state.settings);
+    room.matchId = state.matchId;
+    room.phase = state.phase;
+    room.players = state.players.map((p) => ({ ...p, socketId: null }));
+    room.deck = state.deck;
+    room.discardPile = state.discardPile;
+    room.centerCard = state.centerCard;
+    room.previousCenterCard = state.previousCenterCard;
+    room.lastPlayedCard = state.lastPlayedCard;
+    room.lastMovieConnection = state.lastMovieConnection;
+    room.activePlayerId = state.activePlayerId;
+    room.direction = state.direction;
+    room.climaxActiveForNext = state.climaxActiveForNext;
+    room.doubleTakeRemaining = state.doubleTakeRemaining;
+    room.deadlineAt = state.deadlineAt;
+    room.turnDurationMs = state.turnDurationMs;
+    room.pendingSubmission = state.pendingSubmission;
+    room.directorsCutOptions = state.directorsCutOptions;
+    room.turnNumber = state.turnNumber;
+    room.totalChallenges = state.totalChallenges;
+    room.specialCardsPlayed = state.specialCardsPlayed;
+    room.matchStartedAt = state.matchStartedAt;
+    room.matchEndedAt = state.matchEndedAt;
+    room.winnerId = state.winnerId;
+    room.eventSeq = state.eventSeq;
+    room.events = state.events;
+    room.lastEffect = state.lastEffect;
+    room.processedActions = state.processedActions ?? [];
+    room.xclassSettingsRevision = state.xclassSettingsRevision ?? 1;
+    room.xclassPlayers = new Map(
+      (state.xclassPlayers ?? []).map(([id, st]) => [
+        id,
+        {
+          keysRemaining: st.keysRemaining,
+          restoresUsed: st.restoresUsed,
+          cooldownTurnsLeft: st.cooldownTurnsLeft,
+          partyChallengeQueued: st.partyChallengeQueued,
+          hintSession: st.hintSession
+            ? {
+                centerCardId: st.hintSession.centerCardId,
+                targetCardId: st.hintSession.targetCardId,
+                movieId: st.hintSession.movieId,
+                year: st.hintSession.year,
+                maskedTitle: st.hintSession.maskedTitle,
+                revealedTypes: new Set(st.hintSession.revealedTypes),
+              }
+            : null,
+          seenHintRequestIds: new Map(st.seenHintRequestIds ?? []),
+          privateHints: st.privateHints ?? [],
+        },
+      ])
+    );
+    room.xclassSeenPromptIds = new Set(state.xclassSeenPromptIds ?? []);
+    room.xclassRecentPromptIds = state.xclassRecentPromptIds ?? [];
+    room.xclassRecentFamilies = state.xclassRecentFamilies ?? [];
+    room.xclassRecentCelebrities = state.xclassRecentCelebrities ?? [];
+    room.xclassHistory = state.xclassHistory ?? [];
+    room.activePartyOffer = state.activePartyOffer ?? null;
+    room.postMatchPartyOffer = state.postMatchPartyOffer ?? null;
+    room.pendingNextSkipCount = state.pendingNextSkipCount ?? 0;
+    room.pendingPrevPlayerId = state.pendingPrevPlayerId ?? null;
+    room.disableLocalTimers = Boolean(opts?.disableLocalTimers);
+    if (opts?.persistenceInfo) room.persistenceInfo = opts.persistenceInfo;
+    return room;
+  }
+
   private buildPublicPendingSubmission(playerId: string): PendingSubmission | null {
     const sub = this.pendingSubmission;
     if (!sub) return null;

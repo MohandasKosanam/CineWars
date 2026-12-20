@@ -3,6 +3,7 @@ import { ArrowRight, BookOpen, Layers, SlidersHorizontal, X } from 'lucide-react
 import { motion } from 'framer-motion';
 import {
   AVATAR_LIST,
+  type ActiveSession,
   type CardDefinition,
   type PlayerPreferences,
   type RoomSettings,
@@ -16,9 +17,17 @@ interface LandingPageProps {
   cards: CardDefinition[];
   prefs: PlayerPreferences;
   initialJoinCode?: string | null;
+  recoverableSession?: ActiveSession | null;
+  onResumeSession?: () => Promise<string | null>;
+  onDismissSession?: () => void;
   onSavePrefs: (prefs: PlayerPreferences) => void;
   onCreateRoom: (name: string, avatar: string, settings: Partial<RoomSettings>) => Promise<string | null>;
-  onJoinRoom: (code: string, name: string, avatar: string) => Promise<string | null>;
+  onJoinRoom: (
+    code: string,
+    name: string,
+    avatar: string,
+    recoveryCode?: string
+  ) => Promise<{ error: string | null; code?: string }>;
   onOpenRules: () => void;
   onOpenCatalogue: () => void;
   onOpenStudio: () => void;
@@ -28,6 +37,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   cards,
   prefs,
   initialJoinCode,
+  recoverableSession,
+  onResumeSession,
+  onDismissSession,
   onSavePrefs,
   onCreateRoom,
   onJoinRoom,
@@ -48,7 +60,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     return Array.from({ length: 6 }, (_, i) => clean[i] ?? '');
   });
   const [busy, setBusy] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsRecoveryCode, setNeedsRecoveryCode] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   useEffect(() => {
@@ -125,9 +140,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
     setBusy(true);
     onSavePrefs({ ...prefs, name: clean, avatar });
-    const err = await onJoinRoom(code, clean, avatar);
+    const res = await onJoinRoom(code, clean, avatar, recoveryCode.trim() || undefined);
     setBusy(false);
-    if (err) setError(err);
+    if (res.error) {
+      setError(res.error);
+      if (res.code === 'MATCH_STARTED' || res.code === 'UNAUTHORIZED') {
+        setNeedsRecoveryCode(true);
+      }
+    }
   };
 
   return (
@@ -268,6 +288,57 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </div>
           )}
         </motion.div>
+
+        {/* Recoverable Active Match Banner */}
+        {recoverableSession && onResumeSession && (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 12,
+              width: 'min(92vw, 480px)',
+              padding: '12px 16px',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid rgba(231,199,125,0.45)',
+              background: 'rgba(24,22,18,0.9)',
+              textAlign: 'left',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 11, letterSpacing: '0.1em', textTransform: 'uppercase', color: '#E7C77D' }}>
+                Active match found
+              </div>
+              <div style={{ fontSize: 14, color: '#F8F7F4', fontWeight: 600 }}>
+                Room <span style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.08em' }}>{recoverableSession.roomCode}</span>
+                {recoverableSession.playerName ? ` · ${recoverableSession.playerName}` : ''}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={resuming}
+                onClick={async () => {
+                  setResuming(true);
+                  const err = await onResumeSession();
+                  setResuming(false);
+                  if (err) setError(err);
+                }}
+              >
+                {resuming ? 'Resuming…' : 'Resume Game'}
+              </button>
+              {onDismissSession && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onDismissSession}>
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </motion.div>
+        )}
 
         {/* Primary Actions */}
         <motion.div
@@ -534,10 +605,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
               </div>
 
+              {needsRecoveryCode && (
+                <div className="field">
+                  <label htmlFor="join-recovery">Rejoin Code (for active matches on another device)</label>
+                  <input
+                    id="join-recovery"
+                    className="input"
+                    value={recoveryCode}
+                    maxLength={6}
+                    onChange={(e) => setRecoveryCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                    placeholder="4-character code"
+                    style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.16em' }}
+                  />
+                </div>
+              )}
+
               {error && <div className="notice error">{error}</div>}
 
               <button type="submit" className="btn btn-primary btn-lg" disabled={busy} style={{ width: '100%', marginTop: 4 }}>
-                {busy ? 'Joining...' : 'Join Room'}
+                {busy ? 'Joining...' : needsRecoveryCode ? 'Rejoin Match' : 'Join Room'}
               </button>
             </form>
           </motion.div>

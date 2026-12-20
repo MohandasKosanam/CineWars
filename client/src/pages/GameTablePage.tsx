@@ -17,6 +17,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import type {
   CardDefinition,
+  ConnectionState,
   HandSizePreset,
   PrivateHintResult,
   PublicGameSnapshot,
@@ -37,6 +38,7 @@ import {
 } from '../lib/handSize';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { CineCard } from '../components/CineCard';
+import { ConnectionStatusPill, formatPresenceLabel } from '../components/ConnectionBanner';
 import { EventLog } from '../components/EventLog';
 import { HintSheet } from '../components/HintSheet';
 import { MovieSubmitSheet } from '../components/MovieSubmitSheet';
@@ -54,6 +56,10 @@ interface GameTablePageProps {
   onFreshEffectConsumed: () => void;
   serverTimeOffset: number;
   connected: boolean;
+  connState?: ConnectionState;
+  latencyMs?: number | null;
+  actionBusy?: boolean;
+  onRetryConnection?: () => void;
   actionError: string | null;
   onPlayCard: (cardId: string) => void;
   onCancelSelection: () => void;
@@ -93,6 +99,10 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   onFreshEffectConsumed,
   serverTimeOffset,
   connected,
+  connState,
+  latencyMs,
+  actionBusy = false,
+  onRetryConnection,
   actionError,
   onPlayCard,
   onCancelSelection,
@@ -657,11 +667,6 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             {snapshot.direction === 1 ? <RotateCw size={12} /> : <RotateCcw size={12} />}
             <span className="hide-mobile">{snapshot.direction === 1 ? 'CW' : 'CCW'}</span>
           </span>
-          {!connected && (
-            <span className="arena-pill" style={{ borderColor: 'var(--star-gold)', color: 'var(--star-gold)' }}>
-              Reconnecting…
-            </span>
-          )}
         </div>
 
         <div className="arena-topbar-right">
@@ -718,7 +723,9 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
               </div>
               <div className="opponent-count">
                 {op.cardCount} card{op.cardCount === 1 ? '' : 's'}
-                {!op.connected ? ' · offline' : ''}
+                {(op.connectionState && op.connectionState !== 'online') || !op.connected
+                  ? ` · ${formatPresenceLabel(op.connectionState, op.connected).toLowerCase()}`
+                  : ''}
               </div>
             </div>
           );
@@ -727,6 +734,15 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
 
       {/* Central Play Area */}
       <main className="arena-center">
+        {(connState ?? (connected ? 'online' : 'reconnecting')) !== 'online' && (
+          <div style={{ marginBottom: 4 }}>
+            <ConnectionStatusPill
+              connState={connState ?? (connected ? 'online' : 'reconnecting')}
+              latencyMs={latencyMs}
+              onRetry={onRetryConnection}
+            />
+          </div>
+        )}
         {/* Turn Status + Synchronized Server Timer */}
         <div className="turn-banner">
           <span className={`turn-dot ${isMyTurn ? 'is-gold' : ''}`} aria-hidden="true" />
@@ -943,17 +959,18 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             {canPlay && selectedCard ? (
               <button
                 className="btn btn-primary btn-sm"
+                disabled={connState === 'offline' || actionBusy}
                 onClick={() => onPlayCard(selectedCard.id)}
               >
-                Play {selectedCard.name}
+                {connState === 'offline' ? 'Offline' : `Play ${selectedCard.name}`}
               </button>
             ) : canPlay ? (
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={onDrawPass}
-                disabled={snapshot.deckCount === 0 && snapshot.discardCount === 0}
+                disabled={connState === 'offline' || actionBusy || (snapshot.deckCount === 0 && snapshot.discardCount === 0)}
               >
-                Draw & Pass
+                {connState === 'offline' ? 'Offline' : 'Draw & Pass'}
               </button>
             ) : null}
           </div>

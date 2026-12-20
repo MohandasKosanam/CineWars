@@ -163,13 +163,19 @@ export interface RoomSettings {
   allowManualVerification: boolean;
 }
 
+export type ConnectionState = 'online' | 'unstable' | 'reconnecting' | 'offline' | 'left';
+
 export interface PlayerRecord {
   id: string;
   name: string;
   avatar: string;
   tokenHash: string;
+  recoveryCodeHash?: string;
   socketId: string | null;
   connected: boolean;
+  disconnectedAt?: number | null;
+  permanentlyLeft?: boolean;
+  lastRttMs?: number | null;
   ready: boolean;
   isHost: boolean;
   seatIndex: number;
@@ -302,6 +308,9 @@ export interface PublicPlayer {
   name: string;
   avatar: string;
   connected: boolean;
+  connectionState: ConnectionState;
+  disconnectedAt?: number | null;
+  lastRttMs?: number | null;
   ready: boolean;
   isHost: boolean;
   seatIndex: number;
@@ -311,6 +320,11 @@ export interface PublicPlayer {
 
 export interface PublicGameSnapshot {
   roomCode: string;
+  stateRevision: number;
+  persistence?: {
+    backend: 'upstash-redis' | 'memory';
+    persistent: boolean;
+  };
   matchId: string | null;
   phase: GamePhase;
   settings: RoomSettings;
@@ -387,4 +401,74 @@ export interface ActionResult {
   ok: boolean;
   error?: string;
   code?: string;
+  replayed?: boolean;
+}
+
+export interface PersistedActionRecord {
+  id: string;
+  result: ActionResult;
+  ts: number;
+}
+
+export interface PersistedXClassPlayerState {
+  keysRemaining: number;
+  restoresUsed: number;
+  cooldownTurnsLeft: number;
+  partyChallengeQueued: boolean;
+  hintSession: {
+    centerCardId: string;
+    targetCardId: string;
+    movieId: string;
+    year: number;
+    maskedTitle: string;
+    revealedTypes: XClassHintType[];
+  } | null;
+  seenHintRequestIds: Array<[string, PrivateHintResult]>;
+  privateHints: PrivateHintResult[];
+}
+
+export interface PersistedRoomState {
+  code: string;
+  createdAt: number;
+  lastActivityAt: number;
+  stateRevision: number;
+  settings: RoomSettings;
+  matchId: string | null;
+  phase: GamePhase;
+  players: Array<Omit<PlayerRecord, 'socketId'>>;
+  deck: CardDefinition[];
+  discardPile: CardDefinition[];
+  centerCard: CardDefinition | null;
+  previousCenterCard: CardDefinition | null;
+  lastPlayedCard: CardDefinition | null;
+  lastMovieConnection: PublicGameSnapshot['lastMovieConnection'];
+  activePlayerId: string | null;
+  direction: 1 | -1;
+  climaxActiveForNext: boolean;
+  doubleTakeRemaining: number;
+  deadlineAt: number | null;
+  turnDurationMs: number;
+  pendingSubmission: PendingSubmission | null;
+  directorsCutOptions: CardDefinition[];
+  turnNumber: number;
+  totalChallenges: number;
+  specialCardsPlayed: number;
+  matchStartedAt: number | null;
+  matchEndedAt: number | null;
+  winnerId: string | null;
+  eventSeq: number;
+  events: GameEvent[];
+  lastEffect: PublicGameSnapshot['lastEffect'];
+  processedActions: PersistedActionRecord[];
+  xclassSettingsRevision: number;
+  xclassPlayers: Array<[string, PersistedXClassPlayerState]>;
+  xclassSeenPromptIds: string[];
+  xclassRecentPromptIds: string[];
+  xclassRecentFamilies: string[];
+  xclassRecentCelebrities: string[];
+  xclassHistory: PartyHistoryEntry[];
+  activePartyOffer: PartyOfferState | null;
+  postMatchPartyOffer: PartyOfferState | null;
+  pendingNextSkipCount: number;
+  pendingPrevPlayerId: string | null;
 }

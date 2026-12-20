@@ -1,14 +1,19 @@
 import React, { useState } from 'react';
 import { Check, Copy, Link2, LogOut, Play, Settings, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
-import type { PublicGameSnapshot, RoomSettings } from '../types';
+import type { ConnectionState, PublicGameSnapshot, RoomSettings } from '../types';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { ConnectionStatusPill, formatPresenceLabel, presenceColor } from '../components/ConnectionBanner';
 import { Starfield } from '../components/Starfield';
 import { Wordmark } from '../components/Wordmark';
 
 interface LobbyPageProps {
   snapshot: PublicGameSnapshot;
   connected: boolean;
+  connState?: ConnectionState;
+  latencyMs?: number | null;
+  recoveryCode?: string;
+  onRetryConnection?: () => void;
   onToggleReady: () => void;
   onStartGame: () => void;
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
@@ -21,6 +26,10 @@ interface LobbyPageProps {
 export const LobbyPage: React.FC<LobbyPageProps> = ({
   snapshot,
   connected,
+  connState,
+  latencyMs,
+  recoveryCode,
+  onRetryConnection,
   onToggleReady,
   onStartGame,
   onUpdateSettings,
@@ -84,20 +93,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span
-            className="arena-pill"
-            aria-label={connected ? 'Connected' : 'Reconnecting'}
-          >
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: connected ? 'var(--status-valid)' : 'var(--star-gold)',
-              }}
-            />
-            {connected ? 'Live' : 'Reconnecting'}
-          </span>
+          <ConnectionStatusPill
+            connState={connState ?? (connected ? 'online' : 'reconnecting')}
+            latencyMs={latencyMs}
+            onRetry={onRetryConnection}
+          />
           <button className="btn-icon" onClick={onOpenSettings} aria-label="Settings">
             <Settings size={16} />
           </button>
@@ -146,6 +146,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             >
               {snapshot.roomCode}
             </div>
+            {recoveryCode && (
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 8 }}>
+                Your rejoin PIN (keep private for cross-device recovery):{' '}
+                <strong style={{ color: '#E7C77D', fontFamily: 'var(--font-mono)', letterSpacing: '0.14em' }}>
+                  {recoveryCode}
+                </strong>
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button className="btn btn-secondary" onClick={copyCode}>
@@ -214,10 +222,10 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                           width: 5,
                           height: 5,
                           borderRadius: '50%',
-                          background: pl.connected ? 'var(--status-valid)' : 'var(--text-tertiary)',
+                          background: presenceColor(pl.connectionState, pl.connected),
                         }}
                       />
-                      {pl.connected ? 'Connected' : 'Reconnecting'}
+                      {formatPresenceLabel(pl.connectionState, pl.connected)}
                     </div>
                   </div>
                 </div>

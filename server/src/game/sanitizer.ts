@@ -117,8 +117,36 @@ export function generateSessionToken(): string {
   return crypto.randomBytes(32).toString('hex');
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generates a short human-friendly 4-character CSPRNG recovery code for cross-device rejoin.
+ * Stored hashed (SHA-256) server-side; never exposed in public room snapshots.
+ */
+export function generateRecoveryCode(): string {
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    out += RECOVERY_ALPHABET[crypto.randomInt(0, RECOVERY_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function sanitizeRecoveryCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length < 4 || clean.length > 8) return null;
+  return clean;
+}
+
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function safeHashEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function generateId(prefix = 'id'): string {

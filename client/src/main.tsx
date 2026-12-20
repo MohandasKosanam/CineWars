@@ -12,6 +12,7 @@ import './styles/global.css';
 import './styles/card.css';
 import './styles/table.css';
 import './styles/choreography.css';
+import './styles/xclass.css';
 import { App } from './App';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

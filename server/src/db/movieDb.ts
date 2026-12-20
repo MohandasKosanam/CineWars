@@ -105,6 +105,34 @@ export class MovieDatabase {
     return rows.map((r) => r.card_id);
   }
 
+  /**
+   * CW-006 Smart Hints helper: returns verified eligible movies connecting two celebrity cards.
+   * Only 'telugu_original' and 'telugu_dub_approved' are eligible — unverified dubs are never hinted.
+   * Note: movies table carries no verified genre column; callers must report unavailable without charging.
+   */
+  public getEligibleSharedMoviesForHint(
+    cardA: string,
+    cardB: string
+  ): Array<{ movie_id: string; display_title: string; release_year: number }> {
+    const ids = this.getCelebrityIdsForCards(cardA, cardB);
+    if (ids.length !== 2) return [];
+    const stmt = this.db.prepare(
+      `SELECT m.movie_id, m.display_title, m.release_year
+       FROM movie_credits c
+       JOIN movies m USING (movie_id)
+       WHERE c.celebrity_id IN (?, ?)
+         AND m.eligibility IN ('telugu_original', 'telugu_dub_approved')
+       GROUP BY m.movie_id, m.display_title, m.release_year
+       HAVING COUNT(DISTINCT c.celebrity_id) = 2
+       ORDER BY m.release_year DESC, m.movie_id ASC`
+    );
+    return stmt.all(ids[0], ids[1]) as unknown as Array<{
+      movie_id: string;
+      display_title: string;
+      release_year: number;
+    }>;
+  }
+
   public recordManualVerification(entry: {
     roomCode: string;
     matchId: string;

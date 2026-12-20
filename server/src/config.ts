@@ -19,6 +19,7 @@ export const CONFIG = {
   port: Number(process.env.PORT ?? 3001),
   clientOrigin: process.env.CLIENT_ORIGIN ?? (vercelOrigin ? `https://${vercelOrigin}` : 'http://localhost:5173'),
   sqlitePath: path.resolve(PROJECT_ROOT, process.env.SQLITE_PATH ?? './database/cinema_game.sqlite3'),
+  xclassSqlitePath: path.resolve(PROJECT_ROOT, process.env.XCLASS_SQLITE_PATH ?? './database/cinewars_xclass.sqlite'),
   migrationsPath: path.join(PROJECT_ROOT, 'database/migrations/001_runtime_tables_sqlite.sql'),
   cardsPath: path.join(PROJECT_ROOT, 'data/cards.json'),
   overridesPath: path.join(PROJECT_ROOT, 'data/portrait_overrides.json'),

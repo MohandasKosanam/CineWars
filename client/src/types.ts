@@ -34,12 +34,122 @@ export interface CardDefinition {
   symbol?: string;
 }
 
+export type GameLevel = 'classic' | 'xclass';
+export type XClassHintType = 'year' | 'genre' | 'masked_title' | 'connection';
+export type XClassChallengeKind = 'truth' | 'dare';
+export type XClassChallengeKindSetting = 'truth' | 'dare' | 'both';
+export type XClassChallengeSource = 'generated' | 'manual' | 'mixed';
+export type XClassTone = 'cinema' | 'funny' | 'raw' | 'deep';
+export type XClassConfirmationPolicy = 'majority' | 'host' | 'self';
+export type XClassMaxRestores = 0 | 1 | 2 | 3 | 'unlimited';
+
+export interface XClassSettings {
+  hintKeysPerPlayer: 1 | 3 | 5;
+  allowedHintTypes: XClassHintType[];
+  keyRestorationEnabled: boolean;
+  maxRestores: XClassMaxRestores;
+  restoreCooldownTurns: 0 | 1 | 2;
+  challengeKind: XClassChallengeKindSetting;
+  challengeSource: XClassChallengeSource;
+  tones: XClassTone[];
+  categories: string[];
+  dareCountdownSeconds: 0 | 15 | 30 | 60;
+  confirmationPolicy: XClassConfirmationPolicy;
+  regenerateLimit: number;
+  restoreOnSkip: boolean;
+}
+
+export const DEFAULT_XCLASS_SETTINGS: XClassSettings = {
+  hintKeysPerPlayer: 3,
+  allowedHintTypes: ['year', 'genre', 'masked_title', 'connection'],
+  keyRestorationEnabled: true,
+  maxRestores: 1,
+  restoreCooldownTurns: 1,
+  challengeKind: 'both',
+  challengeSource: 'mixed',
+  tones: [],
+  categories: [],
+  dareCountdownSeconds: 30,
+  confirmationPolicy: 'majority',
+  regenerateLimit: 1,
+  restoreOnSkip: false,
+};
+
+export interface PrivateHintResult {
+  id: string;
+  requestId: string;
+  hintType: XClassHintType;
+  targetCardId: string;
+  targetCardName: string;
+  centerCardId: string;
+  year?: number;
+  maskedTitle?: string;
+  suggestedCardId?: string;
+  suggestedCardName?: string;
+  message: string;
+  charged: boolean;
+  timestamp: number;
+}
+
+export interface PartyOfferState {
+  id: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  state: 'awaiting_manual' | 'awaiting_manual_accept' | 'active' | 'confirming' | 'resolved';
+  settingsRevision: number;
+  frozenPolicy: XClassConfirmationPolicy;
+  frozenAllowSkipRestore: boolean;
+  frozenCountdownSeconds: 0 | 15 | 30 | 60;
+  challengeId: string | null;
+  kind: XClassChallengeKind;
+  category: string;
+  tone: XClassTone;
+  family: string;
+  prompt: string;
+  celebrityName: string | null;
+  celebrityCardId: string | null;
+  celebrityPortrait: string | null;
+  isManual: boolean;
+  exhausted: boolean;
+  suggestedById: string | null;
+  suggestedByName: string | null;
+  regenerationsUsed: number;
+  maxRegenerations: number;
+  eligibleVoterIds: string[];
+  votes: Record<string, 'confirm' | 'dispute'>;
+  deadlineAt: number | null;
+  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | null;
+  restoredKeys: number;
+  postMatch: boolean;
+}
+
+export interface PartyHistoryEntry {
+  id: string;
+  promptId: string;
+  kind: XClassChallengeKind;
+  category: string;
+  isManual: boolean;
+  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout';
+  participantId: string;
+  settingsRevision: number;
+  timestamp: number;
+}
+
+export interface PublicXClassPlayerState {
+  keysRemaining: number;
+  restoresUsed: number;
+  cooldownTurnsLeft: number;
+  partyChallengeQueued: boolean;
+}
+
 export interface RoomSettings {
   maxPlayers: number;
   startingHandSize: number;
   turnTimerSeconds: number;
   challengeWindowSeconds: number;
   gameMode: 'classic' | 'quick';
+  gameLevel: GameLevel;
+  xclass: XClassSettings;
   allowManualVerification: boolean;
 }
 
@@ -52,6 +162,7 @@ export type GamePhase =
   | 'manual_verification'
   | 'awaiting_directors_cut'
   | 'awaiting_reboot'
+  | 'party_intermission'
   | 'finished';
 
 export interface PublicPlayer {
@@ -191,6 +302,15 @@ export interface PublicGameSnapshot {
     fromRoster?: 'Telugu' | 'Tamil';
     toRoster?: 'Telugu' | 'Tamil';
     timestamp: number;
+  } | null;
+  xclass: {
+    settingsRevision: number;
+    self: PublicXClassPlayerState;
+    players: Record<string, PublicXClassPlayerState>;
+    privateHints: PrivateHintResult[];
+    activePartyOffer: PartyOfferState | null;
+    postMatchPartyOffer: PartyOfferState | null;
+    history: PartyHistoryEntry[];
   } | null;
 }
 

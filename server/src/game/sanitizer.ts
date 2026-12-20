@@ -54,6 +54,52 @@ export function sanitizeMovieTitle(raw: unknown): { ok: boolean; value: string; 
   return { ok: true, value: cleaned };
 }
 
+/**
+ * CW-006 Sanitize friend-submitted manual Truth/Dare prompt.
+ * Plain text only, bounded length, control characters and HTML angle brackets stripped.
+ * Text is held strictly transiently while pending and cleared upon resolution.
+ */
+export function sanitizeManualPrompt(raw: unknown): { ok: boolean; value: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, value: '', error: 'Please enter a challenge prompt.' };
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length < 6) {
+    return { ok: false, value: '', error: 'Prompt must be at least 6 characters.' };
+  }
+  if (cleaned.length > 180) {
+    return { ok: false, value: '', error: 'Prompt must be 180 characters or fewer.' };
+  }
+  return { ok: true, value: cleaned };
+}
+
+/**
+ * CW-006 Mask a movie title for progressive Smart Hints without ever revealing the full answer.
+ * Reveals word boundaries, punctuation/digits, and at most the first letter of words with 3+ letters.
+ */
+export function maskMovieTitle(title: string): string {
+  const words = title.trim().split(/\s+/);
+  return words
+    .map((word) => {
+      const chars = Array.from(word);
+      let revealed = false;
+      return chars
+        .map((ch, idx) => {
+          if (!/[\p{L}\p{N}]/u.test(ch)) return ch;
+          if (!revealed && chars.length >= 3 && idx === 0) {
+            revealed = true;
+            return ch;
+          }
+          return '•';
+        })
+        .join('');
+    })
+    .join('  ');
+}
+
 export function sanitizeRoomCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const digits = raw.replace(/\D/g, '');

@@ -9,11 +9,15 @@ import type {
   ActiveSession,
   CardDefinition,
   PlayerPreferences,
+  PrivateHintResult,
   PublicGameSnapshot,
   RoomSettings,
+  XClassHintType,
+  XClassSettings,
 } from './types';
 import { RulesModal } from './components/RulesModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { XClassSettingsModal } from './components/XClassSettingsModal';
 import { CataloguePage } from './pages/CataloguePage';
 import { GameTablePage } from './pages/GameTablePage';
 import { LandingPage } from './pages/LandingPage';
@@ -35,6 +39,7 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteView>('home');
   const [showRules, setShowRules] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showXClassSettings, setShowXClassSettings] = useState(false);
   const [initialJoinCode, setInitialJoinCode] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const join = params.get('join');
@@ -352,8 +357,25 @@ export const App: React.FC = () => {
       );
     });
 
+  const handleRequestHint = (payload: {
+    requestId: string;
+    hintType: XClassHintType;
+    cardId?: string;
+    centerCardId?: string;
+  }) =>
+    new Promise<{ ok: boolean; hint?: PrivateHintResult; charged?: boolean; error?: string }>((resolve) => {
+      getSocket().emit(
+        'xclass:requestHint',
+        payload,
+        (res?: { ok: boolean; hint?: PrivateHintResult; charged?: boolean; error?: string }) => {
+          resolve(res ?? { ok: false, error: 'Connection failed.' });
+        }
+      );
+    });
+
   // Render active multiplayer room view if in a session
   if (session && snapshot) {
+    const isHost = Boolean(snapshot.players.find((p) => p.id === snapshot.selfId)?.isHost);
     return (
       <>
         {snapshot.phase === 'lobby' ? (
@@ -364,14 +386,23 @@ export const App: React.FC = () => {
             onToggleReady={() => emitAction('lobby:toggleReady', {})}
             onStartGame={() => emitAction('lobby:startGame')}
             onUpdateSettings={(s) => emitAction('lobby:updateSettings', s)}
+            onOpenXClassSettings={() => setShowXClassSettings(true)}
             onOpenSettings={() => setShowSettings(true)}
             onLeave={handleLeaveRoom}
           />
         ) : snapshot.phase === 'finished' ? (
           <VictoryOverlay
             snapshot={snapshot}
+            serverTimeOffset={serverTimeOffset}
             onRematch={() => emitAction('game:rematch')}
             onLeave={handleLeaveRoom}
+            onSubmitManualParty={(prompt, kind) => emitAction('xclass:submitManualPrompt', { prompt, kind })}
+            onRespondManualParty={(accept) => emitAction('xclass:respondManualOffer', { accept })}
+            onRegenerateParty={() => emitAction('xclass:regenerateOffer')}
+            onExpandPartyFilters={() => emitAction('xclass:expandFilters')}
+            onMarkPartyDone={() => emitAction('xclass:markDone')}
+            onPartyVote={(vote) => emitAction('xclass:vote', { vote })}
+            onSkipParty={() => emitAction('xclass:skipOffer')}
           />
         ) : (
           <GameTablePage
@@ -396,6 +427,15 @@ export const App: React.FC = () => {
             onCompleteReboot={(cardIds) => emitAction('game:completeReboot', { cardIds })}
             onOpenRules={() => setShowRules(true)}
             onOpenSettings={() => setShowSettings(true)}
+            onOpenXClassSettings={() => setShowXClassSettings(true)}
+            onRequestHint={handleRequestHint}
+            onSubmitManualParty={(prompt, kind) => emitAction('xclass:submitManualPrompt', { prompt, kind })}
+            onRespondManualParty={(accept) => emitAction('xclass:respondManualOffer', { accept })}
+            onRegenerateParty={() => emitAction('xclass:regenerateOffer')}
+            onExpandPartyFilters={() => emitAction('xclass:expandFilters')}
+            onMarkPartyDone={() => emitAction('xclass:markDone')}
+            onPartyVote={(vote) => emitAction('xclass:vote', { vote })}
+            onSkipParty={() => emitAction('xclass:skipOffer')}
             handPreset={prefs.handPreset}
             handWidth={prefs.handWidth}
             onHandSizeChange={handleHandSizeChange}
@@ -409,6 +449,16 @@ export const App: React.FC = () => {
 
         <AnimatePresence>
           {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+          {showXClassSettings && snapshot.settings.gameLevel === 'xclass' && (
+            <XClassSettingsModal
+              settings={snapshot.settings.xclass}
+              revision={snapshot.xclass?.settingsRevision ?? 1}
+              inMatch={snapshot.phase !== 'lobby'}
+              isHost={isHost}
+              onSave={(patch: Partial<XClassSettings>) => emitAction('xclass:updateSettings', patch)}
+              onClose={() => setShowXClassSettings(false)}
+            />
+          )}
           {showSettings && (
             <SettingsDrawer
               prefs={prefs}

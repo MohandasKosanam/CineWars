@@ -4,20 +4,24 @@ import {
   ArrowRight,
   BookOpen,
   History,
+  KeyRound,
   LogOut,
   Maximize2,
   Minimize2,
   RotateCcw,
   RotateCw,
   Settings,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type {
   CardDefinition,
   HandSizePreset,
+  PrivateHintResult,
   PublicGameSnapshot,
   SpecialPower,
+  XClassHintType,
 } from '../types';
 import { cineAudio } from '../lib/audio';
 import { cineHaptics } from '../lib/haptics';
@@ -34,7 +38,9 @@ import {
 import { AvatarBadge } from '../components/AvatarBadge';
 import { CineCard } from '../components/CineCard';
 import { EventLog } from '../components/EventLog';
+import { HintSheet } from '../components/HintSheet';
 import { MovieSubmitSheet } from '../components/MovieSubmitSheet';
+import { PartyModal } from '../components/PartyModal';
 import { SpecialCardOverlay } from '../components/SpecialCardOverlay';
 import { SpecialPowerModal } from '../components/SpecialPowerModal';
 import { Starfield } from '../components/Starfield';
@@ -60,6 +66,20 @@ interface GameTablePageProps {
   onCompleteReboot: (cardIds: string[]) => void;
   onOpenRules: () => void;
   onOpenSettings: () => void;
+  onOpenXClassSettings: () => void;
+  onRequestHint: (payload: {
+    requestId: string;
+    hintType: XClassHintType;
+    cardId?: string;
+    centerCardId?: string;
+  }) => Promise<{ ok: boolean; hint?: PrivateHintResult; charged?: boolean; error?: string }>;
+  onSubmitManualParty: (prompt: string, kind: 'truth' | 'dare') => void;
+  onRespondManualParty: (accept: boolean) => void;
+  onRegenerateParty: () => void;
+  onExpandPartyFilters: () => void;
+  onMarkPartyDone: () => void;
+  onPartyVote: (vote: 'confirm' | 'dispute') => void;
+  onSkipParty: () => void;
   handPreset: HandSizePreset;
   handWidth: number | null;
   onHandSizeChange: (preset: HandSizePreset, width: number | null) => void;
@@ -85,6 +105,15 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   onCompleteReboot,
   onOpenRules,
   onOpenSettings,
+  onOpenXClassSettings,
+  onRequestHint,
+  onSubmitManualParty,
+  onRespondManualParty,
+  onRegenerateParty,
+  onExpandPartyFilters,
+  onMarkPartyDone,
+  onPartyVote,
+  onSkipParty,
   handPreset,
   handWidth,
   onHandSizeChange,
@@ -94,6 +123,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectCard, setInspectCard] = useState<CardDefinition | null>(null);
   const [showLog, setShowLog] = useState(false);
+  const [showHints, setShowHints] = useState(false);
   const [submittingMovie, setSubmittingMovie] = useState(false);
   const [activeEffect, setActiveEffect] = useState<SpecialPower | null>(null);
   const [activeEffectObj, setActiveEffectObj] = useState<NonNullable<PublicGameSnapshot['lastEffect']> | null>(null);
@@ -635,6 +665,16 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
         </div>
 
         <div className="arena-topbar-right">
+          {snapshot.settings.gameLevel === 'xclass' && snapshot.xclass && (
+            <button
+              className="btn-icon"
+              onClick={onOpenXClassSettings}
+              aria-label="XClass controls"
+              title={`XClass controls (rev ${snapshot.xclass.settingsRevision})`}
+            >
+              <Sparkles size={16} color="#E7C77D" />
+            </button>
+          )}
           <button className="btn-icon" onClick={() => setShowLog(true)} aria-label="Match history">
             <History size={16} />
           </button>
@@ -877,6 +917,18 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             >
               {sizeLabel === 'expanded' ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
+            {snapshot.settings.gameLevel === 'xclass' && snapshot.xclass && (
+              <button
+                type="button"
+                className="xc-hint-trigger"
+                onClick={() => setShowHints(true)}
+                aria-label={`Private hints, ${snapshot.xclass.self.keysRemaining} keys remaining`}
+                title="Private Smart Hints"
+              >
+                <KeyRound size={12} />
+                <span>{snapshot.xclass.self.keysRemaining}</span>
+              </button>
+            )}
           </div>
 
           <div className="hand-actions">
@@ -1035,6 +1087,32 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
         )}
 
         {showLog && <EventLog events={snapshot.events} onClose={() => setShowLog(false)} />}
+
+        {showHints && snapshot.settings.gameLevel === 'xclass' && snapshot.xclass && (
+          <HintSheet
+            snapshot={snapshot}
+            onRequestHint={onRequestHint}
+            onClose={() => setShowHints(false)}
+          />
+        )}
+
+        {snapshot.phase === 'party_intermission' &&
+          snapshot.settings.gameLevel === 'xclass' &&
+          snapshot.xclass?.activePartyOffer && (
+            <PartyModal
+              offer={snapshot.xclass.activePartyOffer}
+              snapshot={snapshot}
+              history={snapshot.xclass.history}
+              serverTimeOffset={serverTimeOffset}
+              onSubmitManual={onSubmitManualParty}
+              onRespondManual={onRespondManualParty}
+              onRegenerate={onRegenerateParty}
+              onExpandFilters={onExpandPartyFilters}
+              onMarkDone={onMarkPartyDone}
+              onVote={onPartyVote}
+              onSkip={onSkipParty}
+            />
+          )}
       </AnimatePresence>
     </div>
   );

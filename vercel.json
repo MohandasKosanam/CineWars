@@ -6,7 +6,7 @@
   "outputDirectory": "client/dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": "{api/server.js,client/dist/**,database/cinema_game.sqlite3,database/migrations/**,data/**}",
+      "includeFiles": "{api/server.js,client/dist/**,database/cinema_game.sqlite3,database/cinewars_xclass.sqlite,database/migrations/**,data/**}",
       "maxDuration": 300
     }
   },

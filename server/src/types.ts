@@ -44,6 +44,113 @@ export interface PortraitOverride {
 }
 
 export type GameMode = 'classic' | 'quick';
+export type GameLevel = 'classic' | 'xclass';
+export type XClassHintType = 'year' | 'genre' | 'masked_title' | 'connection';
+export type XClassChallengeKind = 'truth' | 'dare';
+export type XClassChallengeKindSetting = 'truth' | 'dare' | 'both';
+export type XClassChallengeSource = 'generated' | 'manual' | 'mixed';
+export type XClassTone = 'cinema' | 'funny' | 'raw' | 'deep';
+export type XClassConfirmationPolicy = 'majority' | 'host' | 'self';
+export type XClassMaxRestores = 0 | 1 | 2 | 3 | 'unlimited';
+
+export interface XClassSettings {
+  hintKeysPerPlayer: 1 | 3 | 5;          // Proposed default: 3
+  allowedHintTypes: XClassHintType[];    // Proposed default: all 4 (genre discloses unavailable, no charge)
+  keyRestorationEnabled: boolean;        // Proposed default: true
+  maxRestores: XClassMaxRestores;        // Proposed default: 1 successful restoration
+  restoreCooldownTurns: 0 | 1 | 2;       // Proposed default: 1 completed own turn
+  challengeKind: XClassChallengeKindSetting; // Proposed default: 'both'
+  challengeSource: XClassChallengeSource;    // Proposed default: 'mixed'
+  tones: XClassTone[];                   // Empty = all tones (mixed)
+  categories: string[];                  // Empty = all categories
+  dareCountdownSeconds: 0 | 15 | 30 | 60; // Proposed default: 30 (0 = Off)
+  confirmationPolicy: XClassConfirmationPolicy; // Proposed default: 'majority'
+  regenerateLimit: number;               // Proposed default: 1 (0–3)
+  restoreOnSkip: boolean;                // Proposed default: false
+}
+
+export const DEFAULT_XCLASS_SETTINGS: XClassSettings = {
+  hintKeysPerPlayer: 3,
+  allowedHintTypes: ['year', 'genre', 'masked_title', 'connection'],
+  keyRestorationEnabled: true,
+  maxRestores: 1,
+  restoreCooldownTurns: 1,
+  challengeKind: 'both',
+  challengeSource: 'mixed',
+  tones: [],
+  categories: [],
+  dareCountdownSeconds: 30,
+  confirmationPolicy: 'majority',
+  regenerateLimit: 1,
+  restoreOnSkip: false,
+};
+
+export interface PrivateHintResult {
+  id: string;
+  requestId: string;
+  hintType: XClassHintType;
+  targetCardId: string;
+  targetCardName: string;
+  centerCardId: string;
+  year?: number;
+  maskedTitle?: string;
+  suggestedCardId?: string;
+  suggestedCardName?: string;
+  message: string;
+  charged: boolean;
+  timestamp: number;
+}
+
+export interface PartyOfferState {
+  id: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  state: 'awaiting_manual' | 'awaiting_manual_accept' | 'active' | 'confirming' | 'resolved';
+  settingsRevision: number;
+  frozenPolicy: XClassConfirmationPolicy;
+  frozenAllowSkipRestore: boolean;
+  frozenCountdownSeconds: 0 | 15 | 30 | 60;
+  challengeId: string | null;
+  kind: XClassChallengeKind;
+  category: string;
+  tone: XClassTone;
+  family: string;
+  prompt: string;
+  celebrityName: string | null;
+  celebrityCardId: string | null;
+  celebrityPortrait: string | null;
+  isManual: boolean;
+  exhausted: boolean;
+  suggestedById: string | null;
+  suggestedByName: string | null;
+  regenerationsUsed: number;
+  maxRegenerations: number;
+  eligibleVoterIds: string[];
+  votes: Record<string, 'confirm' | 'dispute'>;
+  deadlineAt: number | null;
+  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | null;
+  restoredKeys: number;
+  postMatch: boolean;
+}
+
+export interface PartyHistoryEntry {
+  id: string;
+  promptId: string;
+  kind: XClassChallengeKind;
+  category: string;
+  isManual: boolean;
+  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout';
+  participantId: string;
+  settingsRevision: number;
+  timestamp: number;
+}
+
+export interface PublicXClassPlayerState {
+  keysRemaining: number;
+  restoresUsed: number;
+  cooldownTurnsLeft: number;
+  partyChallengeQueued: boolean;
+}
 
 export interface RoomSettings {
   maxPlayers: number;       // 2–6 (default 6, pending founder lock)
@@ -51,6 +158,8 @@ export interface RoomSettings {
   turnTimerSeconds: number; // 30, 45, 60, or 90 (default 45)
   challengeWindowSeconds: number; // 10, 15, 20 (default 15)
   gameMode: GameMode;
+  gameLevel: GameLevel;     // 'classic' (default) or 'xclass'
+  xclass: XClassSettings;
   allowManualVerification: boolean;
 }
 
@@ -88,6 +197,7 @@ export type GamePhase =
   | 'manual_verification'    // DB inconclusive or challenged without definitive match; players vote
   | 'awaiting_directors_cut' // Active player chooses a new eligible center celebrity
   | 'awaiting_reboot'        // Active player chooses up to 3 celebrity cards to exchange
+  | 'party_intermission'     // XClass Truth/Dare intermission between turns (separate from movie challenges)
   | 'finished';
 
 export type ValidationStatus =
@@ -170,7 +280,12 @@ export interface GameEvent {
     | 'climax_active'
     | 'deck_reshuffled'
     | 'match_finished'
-    | 'rematch_reset';
+    | 'rematch_reset'
+    | 'xclass_settings_updated'
+    | 'xclass_hint_used'
+    | 'xclass_party_started'
+    | 'xclass_party_resolved'
+    | 'xclass_keys_restored';
   message: string;
   actorId?: string;
   actorName?: string;
@@ -255,6 +370,16 @@ export interface PublicGameSnapshot {
     fromRoster?: RosterIndustry;
     toRoster?: RosterIndustry;
     timestamp: number;
+  } | null;
+  // Strictly null/undefined in Classic mode (zero XClass leakage)
+  xclass: {
+    settingsRevision: number;
+    self: PublicXClassPlayerState;
+    players: Record<string, PublicXClassPlayerState>;
+    privateHints: PrivateHintResult[];
+    activePartyOffer: PartyOfferState | null;
+    postMatchPartyOffer: PartyOfferState | null;
+    history: PartyHistoryEntry[];
   } | null;
 }
 

@@ -10,11 +10,12 @@ import { Server, type Socket } from 'socket.io';
 import { z } from 'zod';
 import { CONFIG } from './config.js';
 import { MovieDatabase } from './db/movieDb.js';
+import { XClassDatabase } from './db/xclassDb.js';
 import { getDeckStats, getDeckWithOverrides, savePortraitOverride } from './game/deck.js';
 import type { GameRoom } from './game/gameEngine.js';
 import { RoomManager } from './game/roomManager.js';
 import { sanitizeRoomCode } from './game/sanitizer.js';
-import type { ActionResult, RoomSettings } from './types.js';
+import { DEFAULT_XCLASS_SETTINGS, type ActionResult, type RoomSettings, type XClassSettings } from './types.js';
 
 // On Vercel the bundled filesystem is read-only. Copy the SQLite database to a writable
 // temp path so WAL mode, migrations and match history writes work there.
@@ -28,6 +29,7 @@ function resolveSqlitePath(): string {
 }
 
 const movieDb = new MovieDatabase(resolveSqlitePath());
+const xclassDb = new XClassDatabase(CONFIG.xclassSqlitePath);
 
 const app = express();
 app.disable('x-powered-by');
@@ -115,12 +117,30 @@ function broadcastRoomSnapshot(room: GameRoom, excludePlayerId?: string): void {
   }
 }
 
-const roomManager = new RoomManager(movieDb, broadcastRoomSnapshot);
+const roomManager = new RoomManager(movieDb, broadcastRoomSnapshot, xclassDb);
 
 // Map socket.id -> { roomCode, playerId }
 const socketBindings = new Map<string, { roomCode: string; playerId: string }>();
 
 // Validation schemas
+const XClassSettingsSchema = z
+  .object({
+    hintKeysPerPlayer: z.union([z.literal(1), z.literal(3), z.literal(5)]).optional(),
+    allowedHintTypes: z.array(z.enum(['year', 'genre', 'masked_title', 'connection'])).max(4).optional(),
+    keyRestorationEnabled: z.boolean().optional(),
+    maxRestores: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal('unlimited')]).optional(),
+    restoreCooldownTurns: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
+    challengeKind: z.enum(['truth', 'dare', 'both']).optional(),
+    challengeSource: z.enum(['generated', 'manual', 'mixed']).optional(),
+    tones: z.array(z.enum(['cinema', 'funny', 'raw', 'deep'])).max(4).optional(),
+    categories: z.array(z.string().max(32)).max(16).optional(),
+    dareCountdownSeconds: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]).optional(),
+    confirmationPolicy: z.enum(['majority', 'host', 'self']).optional(),
+    regenerateLimit: z.number().int().min(0).max(3).optional(),
+    restoreOnSkip: z.boolean().optional(),
+  })
+  .optional();
+
 const RoomSettingsSchema = z
   .object({
     maxPlayers: z.number().int().min(2).max(6).optional(),
@@ -128,6 +148,8 @@ const RoomSettingsSchema = z
     turnTimerSeconds: z.union([z.literal(30), z.literal(45), z.literal(60), z.literal(90)]).optional(),
     challengeWindowSeconds: z.union([z.literal(10), z.literal(15), z.literal(20)]).optional(),
     gameMode: z.enum(['classic', 'quick']).optional(),
+    gameLevel: z.enum(['classic', 'xclass']).optional(),
+    xclass: XClassSettingsSchema,
     allowManualVerification: z.boolean().optional(),
   })
   .optional();
@@ -161,7 +183,17 @@ app.get('/api/stats', (_req, res) => {
     ok: true,
     deck: getDeckStats(),
     database: movieDb.getDatabaseStats(),
+    xclass: xclassDb.getStats(),
     activeRooms: roomManager.getActiveRoomCount(),
+  });
+});
+
+app.get('/api/xclass/meta', (_req, res) => {
+  res.json({
+    ok: true,
+    stats: xclassDb.getStats(),
+    categories: xclassDb.getCategories(),
+    defaults: DEFAULT_XCLASS_SETTINGS,
   });
 });
 
@@ -437,7 +469,7 @@ io.on('connection', (socket) => {
     if (!s) return;
     const parsed = RoomSettingsSchema.safeParse(payload);
     if (!parsed.success) return ackResult(cb, { ok: false, error: 'Invalid room settings.' });
-    ackResult(cb, s.room.updateSettings(s.playerId, parsed.data ?? {}));
+    ackResult(cb, s.room.updateSettings(s.playerId, (parsed.data ?? {}) as Partial<RoomSettings>));
   });
 
   socket.on('lobby:startGame', (cb) => {
@@ -526,6 +558,70 @@ io.on('connection', (socket) => {
     ackResult(cb, s.room.requestRematch(s.playerId));
   });
 
+  // --- CW-006 XClass Socket.IO Endpoints (server-authoritative, Classic isolated) ---
+  socket.on('xclass:updateSettings', (payload: Partial<XClassSettings>, cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    const parsed = XClassSettingsSchema.safeParse(payload);
+    if (!parsed.success) return ackResult(cb, { ok: false, error: 'Invalid XClass settings.' });
+    ackResult(cb, s.room.updateXClassSettings(s.playerId, (parsed.data ?? {}) as Partial<XClassSettings>));
+  });
+
+  socket.on(
+    'xclass:requestHint',
+    (
+      payload: { requestId?: string; hintType?: string; cardId?: string; centerCardId?: string },
+      cb
+    ) => {
+      const s = guardedSession(cb);
+      if (!s) return;
+      const res = s.room.requestHint(s.playerId, payload ?? {});
+      if (typeof cb === 'function') cb(res);
+    }
+  );
+
+  socket.on('xclass:submitManualPrompt', (payload: { prompt?: string; kind?: string }, cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.submitManualPartyPrompt(s.playerId, payload?.prompt, payload?.kind));
+  });
+
+  socket.on('xclass:respondManualOffer', (payload: { accept?: boolean }, cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.respondManualPartyOffer(s.playerId, Boolean(payload?.accept)));
+  });
+
+  socket.on('xclass:regenerateOffer', (cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.regeneratePartyOffer(s.playerId));
+  });
+
+  socket.on('xclass:expandFilters', (cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.expandPartyFilters(s.playerId));
+  });
+
+  socket.on('xclass:markDone', (cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.markPartyDone(s.playerId));
+  });
+
+  socket.on('xclass:vote', (payload: { vote?: 'confirm' | 'dispute' }, cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.castPartyVote(s.playerId, payload?.vote as 'confirm' | 'dispute'));
+  });
+
+  socket.on('xclass:skipOffer', (cb) => {
+    const s = guardedSession(cb);
+    if (!s) return;
+    ackResult(cb, s.room.skipPartyOffer(s.playerId));
+  });
+
   socket.on('disconnect', () => {
     socketRateBuckets.delete(socket.id);
     const binding = socketBindings.get(socket.id);
@@ -554,6 +650,7 @@ if (fs.existsSync(CONFIG.clientDistPath)) {
 export function shutdown() {
   roomManager.dispose();
   movieDb.close();
+  xclassDb.close();
   server.close(() => process.exit(0));
 }
 

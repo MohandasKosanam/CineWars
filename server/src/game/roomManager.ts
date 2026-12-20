@@ -1,5 +1,6 @@
 import { CONFIG } from '../config.js';
 import type { MovieDatabase } from '../db/movieDb.js';
+import type { XClassDatabase } from '../db/xclassDb.js';
 import { GameRoom, type SnapshotCallback } from './gameEngine.js';
 import { generateSecureRoomCode, generateSessionToken, sanitizeRoomCode } from './sanitizer.js';
 import type { RoomSettings } from '../types.js';
@@ -8,10 +9,12 @@ export class RoomManager {
   private rooms = new Map<string, GameRoom>();
   private cleanupTimer: NodeJS.Timeout;
   private readonly movieDb: MovieDatabase;
+  private readonly xclassDb?: XClassDatabase;
   private readonly onRoomChange: SnapshotCallback;
 
-  constructor(movieDb: MovieDatabase, onRoomChange: SnapshotCallback) {
+  constructor(movieDb: MovieDatabase, onRoomChange: SnapshotCallback, xclassDb?: XClassDatabase) {
     this.movieDb = movieDb;
+    this.xclassDb = xclassDb;
     this.onRoomChange = onRoomChange;
     this.cleanupTimer = setInterval(() => this.pruneExpiredRooms(), 60_000);
     this.cleanupTimer.unref?.();
@@ -37,7 +40,7 @@ export class RoomManager {
       return { ok: false, error: 'Server room capacity reached. Please try again shortly.', code: 'SERVER_FULL' };
     }
     const code = this.generateUniqueCode();
-    const room = new GameRoom(code, settings, this.movieDb, this.onRoomChange);
+    const room = new GameRoom(code, settings, this.movieDb, this.onRoomChange, this.xclassDb);
     const sessionToken = generateSessionToken();
     const joined = room.addPlayer(playerName, avatar, sessionToken, null, true);
     if (!joined.ok) {

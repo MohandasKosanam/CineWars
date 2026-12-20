@@ -42,6 +42,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [turnTimer, setTurnTimer] = useState(45);
   const [handSize, setHandSize] = useState(7);
   const [gameMode, setGameMode] = useState<'classic' | 'quick'>('classic');
+  const [gameLevel, setGameLevel] = useState<'classic' | 'xclass'>('classic');
   const [otp, setOtp] = useState<string[]>(() => {
     const clean = (initialJoinCode ?? '').replace(/\D/g, '').slice(0, 6);
     return Array.from({ length: 6 }, (_, i) => clean[i] ?? '');
@@ -103,6 +104,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       turnTimerSeconds: turnTimer,
       startingHandSize: handSize,
       gameMode,
+      gameLevel,
     });
     setBusy(false);
     if (err) setError(err);
@@ -425,10 +427,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     value={gameMode}
                     onChange={(e) => setGameMode(e.target.value as 'classic' | 'quick')}
                   >
-                    <option value="classic">Classic</option>
+                    <option value="classic">Classic Pace</option>
                     <option value="quick">Quick (5 cards)</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="create-level">Game Level</label>
+                <select
+                  id="create-level"
+                  className="select"
+                  value={gameLevel}
+                  onChange={(e) => setGameLevel(e.target.value as 'classic' | 'xclass')}
+                >
+                  <option value="classic">Classic — Original rules only</option>
+                  <option value="xclass">XClass — Smart Hints & Cinema Party Mode</option>
+                </select>
               </div>
 
               {error && <div className="notice error">{error}</div>}

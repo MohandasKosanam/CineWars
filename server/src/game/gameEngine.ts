@@ -1,24 +1,44 @@
+import crypto from 'node:crypto';
 import type { MovieDatabase } from '../db/movieDb.js';
+import type { XClassDatabase } from '../db/xclassDb.js';
 import { getDeckWithOverrides } from './deck.js';
 import {
   generateId,
   hashToken,
+  maskMovieTitle,
   sanitizeAvatar,
+  sanitizeManualPrompt,
   sanitizeMovieTitle,
   sanitizePlayerName,
   secureShuffle,
 } from './sanitizer.js';
+import {
+  canRestoreKeys,
+  createInitialXClassPlayer,
+  evaluatePartyVotes,
+  normalizeXClassSettings,
+  resolveCelebrityPortrait,
+  type InternalXClassPlayerState,
+} from './xclassHelpers.js';
 import { normalizeTitle, validateMovieConnection } from '../validation/movieValidator.js';
-import type {
-  ActionResult,
-  CardDefinition,
-  GameEvent,
-  GamePhase,
-  PendingSubmission,
-  PlayerRecord,
-  PublicGameSnapshot,
-  RoomSettings,
-  SpecialPower,
+import {
+  DEFAULT_XCLASS_SETTINGS,
+  type ActionResult,
+  type CardDefinition,
+  type GameEvent,
+  type GamePhase,
+  type PartyHistoryEntry,
+  type PartyOfferState,
+  type PendingSubmission,
+  type PlayerRecord,
+  type PrivateHintResult,
+  type PublicGameSnapshot,
+  type PublicXClassPlayerState,
+  type RoomSettings,
+  type SpecialPower,
+  type XClassChallengeKind,
+  type XClassHintType,
+  type XClassSettings,
 } from '../types.js';
 import { CONFIG } from '../config.js';
 
@@ -30,6 +50,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   turnTimerSeconds: 45,
   challengeWindowSeconds: 15,
   gameMode: 'classic',
+  gameLevel: 'classic',
+  xclass: { ...DEFAULT_XCLASS_SETTINGS, allowedHintTypes: [...DEFAULT_XCLASS_SETTINGS.allowedHintTypes], tones: [], categories: [] },
   allowManualVerification: true,
 };
 
@@ -72,19 +94,35 @@ export class GameRoom {
   private lastEffect: PublicGameSnapshot['lastEffect'] = null;
 
   private readonly movieDb: MovieDatabase;
+  private readonly xclassDb?: XClassDatabase;
   private readonly onChange: SnapshotCallback;
+
+  // CW-006 XClass runtime state (strictly inert/null when settings.gameLevel === 'classic')
+  private xclassSettingsRevision = 1;
+  private xclassPlayers = new Map<string, InternalXClassPlayerState>();
+  private xclassSeenPromptIds = new Set<string>();
+  private xclassRecentPromptIds: string[] = [];
+  private xclassRecentFamilies: string[] = [];
+  private xclassRecentCelebrities: string[] = [];
+  private xclassHistory: PartyHistoryEntry[] = [];
+  private activePartyOffer: PartyOfferState | null = null;
+  private postMatchPartyOffer: PartyOfferState | null = null;
+  private pendingNextSkipCount = 0;
+  private pendingPrevPlayerId: string | null = null;
 
   constructor(
     code: string,
     settings: Partial<RoomSettings> | undefined,
     movieDb: MovieDatabase,
-    onChange: SnapshotCallback
+    onChange: SnapshotCallback,
+    xclassDb?: XClassDatabase
   ) {
     this.code = code;
     this.createdAt = Date.now();
     this.lastActivityAt = this.createdAt;
     this.settings = this.normalizeSettings(settings);
     this.movieDb = movieDb;
+    this.xclassDb = xclassDb;
     this.onChange = onChange;
     this.pushEvent('room_created', `Room ${code} created.`);
   }
@@ -112,6 +150,8 @@ export class GameRoom {
         ? input.challengeWindowSeconds
         : DEFAULT_ROOM_SETTINGS.challengeWindowSeconds;
     const gameMode = input?.gameMode === 'quick' ? 'quick' : 'classic';
+    const gameLevel = input?.gameLevel === 'xclass' ? 'xclass' : 'classic';
+    const xclass = normalizeXClassSettings(input?.xclass, this.settings?.xclass ?? DEFAULT_XCLASS_SETTINGS);
     const allowManualVerification =
       typeof input?.allowManualVerification === 'boolean'
         ? input.allowManualVerification
@@ -123,6 +163,8 @@ export class GameRoom {
       turnTimerSeconds,
       challengeWindowSeconds,
       gameMode,
+      gameLevel,
+      xclass,
       allowManualVerification,
     };
   }
@@ -273,9 +315,13 @@ export class GameRoom {
       if (p.isHost && (this.phase === 'lobby' || this.phase === 'finished')) {
         this.reassignHostIfNeeded(p.id);
       }
-      // Re-evaluate manual verification if all remaining connected voters have voted
+      // Re-evaluate manual verification or party confirmation if all remaining connected voters have voted
       if (this.phase === 'manual_verification' && this.pendingSubmission) {
         this.tryResolveManualVerificationIfAllVoted();
+        return;
+      }
+      if (this.phase === 'party_intermission' && this.activePartyOffer?.state === 'confirming') {
+        this.tryResolvePartyVotesIfDecided(false);
         return;
       }
     }
@@ -336,6 +382,19 @@ export class GameRoom {
         delete this.pendingSubmission.votes[removed.id];
         this.tryResolveManualVerificationIfAllVoted();
         return { ok: true };
+      } else if (this.phase === 'party_intermission' && this.activePartyOffer) {
+        if (this.activePartyOffer.targetPlayerId === removed.id) {
+          this.resolvePartyOffer('skipped', false);
+          return { ok: true };
+        }
+        delete this.activePartyOffer.votes[removed.id];
+        this.activePartyOffer.eligibleVoterIds = this.activePartyOffer.eligibleVoterIds.filter(
+          (id) => id !== removed.id
+        );
+        if (this.activePartyOffer.state === 'confirming') {
+          this.tryResolvePartyVotesIfDecided(false);
+          return { ok: true };
+        }
       }
     }
     this.emit();
@@ -383,8 +442,40 @@ export class GameRoom {
       return { ok: false, error: 'Max players cannot be less than current players in room.' };
     }
     this.settings = next;
+    if (next.gameLevel === 'xclass') {
+      this.xclassSettingsRevision += 1;
+    }
     this.emit();
     return { ok: true };
+  }
+
+  /**
+   * CW-006 Prospective host-only XClass settings update (accessible in lobby or during a match).
+   * - Never changes gameLevel mid-match.
+   * - Never alters active/queued challenge terms.
+   * - Never replenishes spent keys or resets restoresUsed.
+   */
+  public updateXClassSettings(
+    playerId: string,
+    rawPatch: Partial<XClassSettings>
+  ): ActionResult & { settingsRevision?: number } {
+    const p = this.findPlayer(playerId);
+    if (!p || !p.isHost) {
+      return { ok: false, error: 'Only the host can change XClass settings.', code: 'FORBIDDEN' };
+    }
+    if (this.settings.gameLevel !== 'xclass') {
+      return { ok: false, error: 'XClass mode is not enabled in this room.', code: 'CLASSIC_MODE' };
+    }
+    const nextXClass = normalizeXClassSettings(rawPatch, this.settings.xclass);
+    this.settings = { ...this.settings, xclass: nextXClass };
+    this.xclassSettingsRevision += 1;
+    this.pushEvent(
+      'xclass_settings_updated',
+      `${p.name} updated XClass settings (rev ${this.xclassSettingsRevision}). Changes apply to future hints and challenges.`,
+      { actorId: p.id, actorName: p.name }
+    );
+    this.emit();
+    return { ok: true, settingsRevision: this.xclassSettingsRevision };
   }
 
   public toggleReady(playerId: string, ready?: boolean): ActionResult {
@@ -461,9 +552,23 @@ export class GameRoom {
     this.phase = 'awaiting_move';
     this.turnNumber = 1;
 
+    // Initialize XClass per-player key allocations cleanly (Classic remains completely untouched)
+    this.xclassPlayers.clear();
+    this.xclassSeenPromptIds.clear();
+    this.xclassHistory = [];
+    this.activePartyOffer = null;
+    this.postMatchPartyOffer = null;
+    this.pendingNextSkipCount = 0;
+    this.pendingPrevPlayerId = null;
+    if (this.settings.gameLevel === 'xclass') {
+      for (const pl of this.players) {
+        this.xclassPlayers.set(pl.id, createInitialXClassPlayer(this.settings.xclass.hintKeysPerPlayer));
+      }
+    }
+
     this.pushEvent(
       'match_started',
-      `Match started. Opening center celebrity: ${initialCenter.name}.`,
+      `Match started${this.settings.gameLevel === 'xclass' ? ' (XClass)' : ''}. Opening center celebrity: ${initialCenter.name}.`,
       { card: initialCenter }
     );
     this.startActiveTurnTimer();
@@ -562,6 +667,11 @@ export class GameRoom {
       if (this.activePlayerId) {
         this.completeReboot(this.activePlayerId, []);
       }
+      return;
+    }
+
+    if (this.phase === 'party_intermission') {
+      this.handlePartyTimeout();
     }
   }
 
@@ -578,14 +688,37 @@ export class GameRoom {
 
     if (this.players.length === 0) return;
 
-    // Check victory condition
+    const prevPlayer = this.activePlayerId ? this.findPlayer(this.activePlayerId) : undefined;
+
+    // Check victory condition first — victory ALWAYS remains authoritative!
     const winner = this.players.find((p) => p.hand.length === 0);
     if (winner) {
       this.finishMatch(winner.id);
       return;
     }
 
-    const currentIdx = this.players.findIndex((p) => p.id === this.activePlayerId);
+    // XClass: decrement completed own-turn restoration cooldown, then launch queued party intermission
+    if (this.settings.gameLevel === 'xclass' && prevPlayer) {
+      const xs = this.getXClassState(prevPlayer.id);
+      if (xs) {
+        if (xs.partyChallengeQueued) {
+          xs.partyChallengeQueued = false;
+          this.pendingNextSkipCount = skipCount;
+          this.pendingPrevPlayerId = prevPlayer.id;
+          this.startPartyIntermission(prevPlayer);
+          return;
+        }
+        if (xs.cooldownTurnsLeft > 0) {
+          xs.cooldownTurnsLeft -= 1;
+        }
+      }
+    }
+
+    this.continueTurnAfterIntermission(this.activePlayerId, skipCount);
+  }
+
+  private continueTurnAfterIntermission(fromPlayerId: string | null, skipCount: number): void {
+    const currentIdx = this.players.findIndex((p) => p.id === fromPlayerId);
     const startIdx = currentIdx === -1 ? 0 : currentIdx;
     const nextIdx = this.getNextPlayerIndex(startIdx, 1 + skipCount);
     const nextPlayer = this.players[nextIdx];
@@ -1421,6 +1554,22 @@ export class GameRoom {
 
   private finishMatch(winnerId: string | null): void {
     this.clearTimer();
+    if (this.settings.gameLevel === 'xclass') {
+      this.activePartyOffer = null;
+      this.pendingPrevPlayerId = null;
+      this.pendingNextSkipCount = 0;
+      if (!this.postMatchPartyOffer) {
+        const queuedWinner = winnerId ? this.getXClassState(winnerId)?.partyChallengeQueued : false;
+        const queuedPlayer = queuedWinner
+          ? this.findPlayer(winnerId!)
+          : this.players.find((pl) => this.getXClassState(pl.id)?.partyChallengeQueued);
+        if (queuedPlayer) {
+          const xs = this.getXClassState(queuedPlayer.id);
+          if (xs) xs.partyChallengeQueued = false;
+          this.postMatchPartyOffer = this.buildPartyOffer(queuedPlayer, true);
+        }
+      }
+    }
     this.phase = 'finished';
     this.winnerId = winnerId;
     this.matchEndedAt = Date.now();
@@ -1479,6 +1628,14 @@ export class GameRoom {
     this.deck = [];
     this.discardPile = [];
     this.lastEffect = null;
+    this.activePartyOffer = null;
+    this.postMatchPartyOffer = null;
+    this.pendingNextSkipCount = 0;
+    this.pendingPrevPlayerId = null;
+    // Reset match-scoped XClass counters while keeping bounded recentPromptIds across rematches
+    this.xclassPlayers.clear();
+    this.xclassSeenPromptIds.clear();
+    this.xclassHistory = [];
 
     for (const pl of this.players) {
       pl.hand = [];
@@ -1558,6 +1715,710 @@ export class GameRoom {
       matchDurationSeconds: durationSeconds,
       events: this.events.slice(-40),
       lastEffect: this.lastEffect,
+      xclass: this.buildPublicXClassSnapshot(playerId),
+    };
+  }
+
+  // --- CW-006 XClass Smart Hints & Cinema Party Mode (strictly isolated from Classic) ---
+
+  private getXClassState(playerId: string): InternalXClassPlayerState | undefined {
+    return this.xclassPlayers.get(playerId);
+  }
+
+  private recordRecentPrompt(id: string, family: string, celebCardId: string | null): void {
+    this.xclassSeenPromptIds.add(id);
+    if (!this.xclassRecentPromptIds.includes(id)) {
+      this.xclassRecentPromptIds.push(id);
+      if (this.xclassRecentPromptIds.length > 250) {
+        this.xclassRecentPromptIds.shift();
+      }
+    }
+    this.xclassRecentFamilies.push(family);
+    if (this.xclassRecentFamilies.length > 5) {
+      this.xclassRecentFamilies.shift();
+    }
+    if (celebCardId) {
+      this.xclassRecentCelebrities.push(celebCardId);
+      if (this.xclassRecentCelebrities.length > 3) {
+        this.xclassRecentCelebrities.shift();
+      }
+    }
+  }
+
+  private pickPartyKind(): XClassChallengeKind {
+    const cfg = this.settings.xclass.challengeKind;
+    if (cfg === 'truth') return 'truth';
+    if (cfg === 'dare') return 'dare';
+    return crypto.randomInt(0, 2) === 0 ? 'truth' : 'dare';
+  }
+
+  private buildPartyOffer(
+    target: PlayerRecord,
+    postMatch: boolean,
+    overrideIgnoreFilters = false,
+    forceKind?: XClassChallengeKind
+  ): PartyOfferState {
+    const xc = this.settings.xclass;
+    const kind = forceKind ?? this.pickPartyKind();
+    const useManualPromptPhase = xc.challengeSource === 'manual' && !overrideIgnoreFilters;
+
+    const base: PartyOfferState = {
+      id: generateId('party'),
+      targetPlayerId: target.id,
+      targetPlayerName: target.name,
+      state: useManualPromptPhase ? 'awaiting_manual' : 'active',
+      settingsRevision: this.xclassSettingsRevision,
+      frozenPolicy: xc.confirmationPolicy,
+      frozenAllowSkipRestore: xc.restoreOnSkip,
+      frozenCountdownSeconds: xc.dareCountdownSeconds,
+      challengeId: null,
+      kind,
+      category: 'manual',
+      tone: 'cinema',
+      family: 'manual',
+      prompt: '',
+      celebrityName: null,
+      celebrityCardId: null,
+      celebrityPortrait: null,
+      isManual: useManualPromptPhase,
+      exhausted: false,
+      suggestedById: null,
+      suggestedByName: null,
+      regenerationsUsed: 0,
+      maxRegenerations: xc.regenerateLimit,
+      eligibleVoterIds: [],
+      votes: {},
+      deadlineAt: null,
+      resolution: null,
+      restoredKeys: 0,
+      postMatch,
+    };
+
+    if (useManualPromptPhase) {
+      return base;
+    }
+
+    if (!this.xclassDb) {
+      base.exhausted = true;
+      base.prompt = 'No catalog loaded — ask a friend to write a safe party challenge or skip.';
+      return base;
+    }
+
+    let row = this.xclassDb.selectChallenge({
+      kind,
+      tones: overrideIgnoreFilters ? [] : xc.tones,
+      categories: overrideIgnoreFilters ? [] : xc.categories,
+      seenIds: this.xclassSeenPromptIds,
+      recentIds: this.xclassRecentPromptIds,
+      recentFamilies: this.xclassRecentFamilies,
+      recentCelebrities: this.xclassRecentCelebrities,
+    });
+    if (!row && xc.challengeKind === 'both' && !forceKind) {
+      const altKind: XClassChallengeKind = kind === 'truth' ? 'dare' : 'truth';
+      row = this.xclassDb.selectChallenge({
+        kind: altKind,
+        tones: overrideIgnoreFilters ? [] : xc.tones,
+        categories: overrideIgnoreFilters ? [] : xc.categories,
+        seenIds: this.xclassSeenPromptIds,
+        recentIds: this.xclassRecentPromptIds,
+        recentFamilies: this.xclassRecentFamilies,
+        recentCelebrities: this.xclassRecentCelebrities,
+      });
+    }
+
+    if (!row) {
+      base.exhausted = true;
+      base.prompt = 'All unseen challenges matching your current filters have been used.';
+      return base;
+    }
+
+    // Mark seen immediately (including skipped or regenerated)
+    this.recordRecentPrompt(row.id, row.family, row.celebrity_card_id);
+    base.challengeId = row.id;
+    base.kind = row.kind;
+    base.category = row.category;
+    base.tone = row.tone;
+    base.family = row.family;
+    base.prompt = row.prompt;
+    base.celebrityName = row.celebrity_name;
+    base.celebrityCardId = row.celebrity_card_id;
+    base.celebrityPortrait = resolveCelebrityPortrait(row.celebrity_card_id);
+    return base;
+  }
+
+  private schedulePartyTimer(offer: PartyOfferState, seconds: number): void {
+    if (offer.postMatch || seconds <= 0) {
+      offer.deadlineAt = null;
+      return;
+    }
+    const ms = seconds * 1000;
+    offer.deadlineAt = Date.now() + ms;
+    this.scheduleTimeout(ms, () => this.handlePartyTimeout());
+  }
+
+  private startPartyIntermission(target: PlayerRecord): void {
+    this.clearTimer();
+    this.phase = 'party_intermission';
+    const offer = this.buildPartyOffer(target, false);
+    this.activePartyOffer = offer;
+    if (offer.state === 'active' && !offer.exhausted && offer.frozenCountdownSeconds > 0) {
+      this.schedulePartyTimer(offer, offer.frozenCountdownSeconds);
+    } else if (offer.state === 'awaiting_manual') {
+      this.schedulePartyTimer(offer, 45);
+    }
+    this.pushEvent(
+      'xclass_party_started',
+      `XClass Party Intermission for ${target.name} (${offer.kind}).`,
+      { actorId: target.id, actorName: target.name }
+    );
+    this.emit();
+  }
+
+  public requestHint(
+    playerId: string,
+    payload: {
+      requestId?: unknown;
+      hintType?: unknown;
+      cardId?: unknown;
+      centerCardId?: unknown;
+    }
+  ): ActionResult & { hint?: PrivateHintResult; charged?: boolean } {
+    if (this.settings.gameLevel !== 'xclass') {
+      return { ok: false, error: 'Hints are only available in XClass mode.', code: 'CLASSIC_MODE' };
+    }
+    if (this.phase !== 'awaiting_move' && this.phase !== 'awaiting_movie') {
+      return { ok: false, error: 'Hints are only available during your active turn.', code: 'INVALID_PHASE' };
+    }
+    if (this.activePlayerId !== playerId) {
+      return { ok: false, error: 'You can only request hints on your own turn.', code: 'NOT_YOUR_TURN' };
+    }
+    const player = this.findPlayer(playerId);
+    const xs = this.getXClassState(playerId);
+    if (!player || !xs) return { ok: false, error: 'Player not found.' };
+    if (!this.centerCard) return { ok: false, error: 'No center card active.' };
+
+    // Reject stale center requests (protects against racing transitions)
+    if (typeof payload.centerCardId === 'string' && payload.centerCardId !== this.centerCard.id) {
+      return { ok: false, error: 'Center card changed — hint request expired. No key charged.', code: 'STALE_TURN' };
+    }
+
+    const requestId =
+      typeof payload.requestId === 'string' && payload.requestId.trim().length > 0
+        ? payload.requestId.trim().slice(0, 64)
+        : generateId('hr');
+
+    // Idempotent duplicate request check — never double-charges!
+    const existing = xs.seenHintRequestIds.get(requestId);
+    if (existing) {
+      return { ok: true, hint: existing, charged: false };
+    }
+
+    const hintType = payload.hintType as XClassHintType;
+    if (!['year', 'genre', 'masked_title', 'connection'].includes(hintType)) {
+      return { ok: false, error: 'Invalid hint type.' };
+    }
+    if (!this.settings.xclass.allowedHintTypes.includes(hintType)) {
+      return { ok: false, error: 'This hint type is disabled by the host.' };
+    }
+    if (xs.keysRemaining <= 0) {
+      return { ok: false, error: 'No hint keys remaining.', code: 'NO_KEYS' };
+    }
+
+    // Connection hint: highlight ONE owned celebrity card with verified eligible credit (no opponent info!)
+    if (hintType === 'connection') {
+      const eligibleIds = new Set(this.movieDb.getPlayableCardIdsFor(this.centerCard.id));
+      const owned = player.hand.filter((c) => c.type === 'celebrity' && eligibleIds.has(c.id));
+      if (owned.length === 0) {
+        const noData: PrivateHintResult = {
+          id: generateId('hint'),
+          requestId,
+          hintType,
+          targetCardId: this.centerCard.id,
+          targetCardName: this.centerCard.name,
+          centerCardId: this.centerCard.id,
+          message: 'No verified eligible connection found in your hand. No key charged.',
+          charged: false,
+          timestamp: Date.now(),
+        };
+        xs.seenHintRequestIds.set(requestId, noData);
+        return { ok: true, hint: noData, charged: false };
+      }
+      const chosen = owned[crypto.randomInt(0, owned.length)];
+      xs.keysRemaining -= 1;
+      if (xs.keysRemaining === 0) xs.partyChallengeQueued = true;
+      const hint: PrivateHintResult = {
+        id: generateId('hint'),
+        requestId,
+        hintType,
+        targetCardId: chosen.id,
+        targetCardName: chosen.name,
+        centerCardId: this.centerCard.id,
+        suggestedCardId: chosen.id,
+        suggestedCardName: chosen.name,
+        message: `${chosen.name} has a verified eligible connection with ${this.centerCard.name}.`,
+        charged: true,
+        timestamp: Date.now(),
+      };
+      xs.seenHintRequestIds.set(requestId, hint);
+      xs.privateHints = [hint, ...xs.privateHints].slice(0, 12);
+      this.pushEvent('xclass_hint_used', `${player.name} used a private hint key.`, {
+        actorId: player.id,
+        actorName: player.name,
+      });
+      this.emit();
+      return { ok: true, hint, charged: true };
+    }
+
+    // Card-targeted hints (year / genre / masked_title)
+    const targetCardId =
+      this.phase === 'awaiting_movie' && this.pendingSubmission
+        ? this.pendingSubmission.playedCard.id
+        : typeof payload.cardId === 'string'
+          ? payload.cardId
+          : '';
+    const targetCard = player.hand.find((c) => c.id === targetCardId && c.type === 'celebrity');
+    if (!targetCard) {
+      return { ok: false, error: 'Select a celebrity card in your hand to request this hint.', code: 'INVALID_CARD' };
+    }
+
+    // Honest missing-data handling: Movie DB V2 has no verified genre column -> NEVER charge or guess!
+    if (hintType === 'genre') {
+      const noGenre: PrivateHintResult = {
+        id: generateId('hint'),
+        requestId,
+        hintType,
+        targetCardId: targetCard.id,
+        targetCardName: targetCard.name,
+        centerCardId: this.centerCard.id,
+        message: 'Verified genre data is not available for this database. No key charged.',
+        charged: false,
+        timestamp: Date.now(),
+      };
+      xs.seenHintRequestIds.set(requestId, noGenre);
+      return { ok: true, hint: noGenre, charged: false };
+    }
+
+    // Reuse existing session bound to same (centerCardId, targetCardId) so progressive clues stay on ONE movie
+    let session = xs.hintSession;
+    if (!session || session.centerCardId !== this.centerCard.id || session.targetCardId !== targetCard.id) {
+      const shared = this.movieDb.getEligibleSharedMoviesForHint(this.centerCard.id, targetCard.id);
+      if (shared.length === 0) {
+        const none: PrivateHintResult = {
+          id: generateId('hint'),
+          requestId,
+          hintType,
+          targetCardId: targetCard.id,
+          targetCardName: targetCard.name,
+          centerCardId: this.centerCard.id,
+          message: 'No verified eligible SQL movie found for this pair. No key charged.',
+          charged: false,
+          timestamp: Date.now(),
+        };
+        xs.seenHintRequestIds.set(requestId, none);
+        return { ok: true, hint: none, charged: false };
+      }
+      const picked = shared[crypto.randomInt(0, shared.length)];
+      session = {
+        centerCardId: this.centerCard.id,
+        targetCardId: targetCard.id,
+        movieId: picked.movie_id,
+        year: picked.release_year,
+        maskedTitle: maskMovieTitle(picked.display_title),
+        revealedTypes: new Set(),
+      };
+      xs.hintSession = session;
+    }
+
+    // Re-requesting an already revealed clue on the same movie session does not double-charge!
+    if (session.revealedTypes.has(hintType)) {
+      const cached: PrivateHintResult = {
+        id: generateId('hint'),
+        requestId,
+        hintType,
+        targetCardId: targetCard.id,
+        targetCardName: targetCard.name,
+        centerCardId: this.centerCard.id,
+        ...(hintType === 'year' ? { year: session.year } : { maskedTitle: session.maskedTitle }),
+        message:
+          hintType === 'year'
+            ? `Release year (already revealed): ${session.year}`
+            : `Masked title (already revealed): ${session.maskedTitle}`,
+        charged: false,
+        timestamp: Date.now(),
+      };
+      xs.seenHintRequestIds.set(requestId, cached);
+      return { ok: true, hint: cached, charged: false };
+    }
+
+    // Atomic single-key deduction; turn deadlineAt is preserved verbatim!
+    xs.keysRemaining -= 1;
+    session.revealedTypes.add(hintType);
+    if (xs.keysRemaining === 0) xs.partyChallengeQueued = true;
+
+    const hint: PrivateHintResult = {
+      id: generateId('hint'),
+      requestId,
+      hintType,
+      targetCardId: targetCard.id,
+      targetCardName: targetCard.name,
+      centerCardId: this.centerCard.id,
+      ...(hintType === 'year' ? { year: session.year } : { maskedTitle: session.maskedTitle }),
+      message:
+        hintType === 'year'
+          ? `Verified release year for a connecting film: ${session.year}`
+          : `Masked connecting title: ${session.maskedTitle}`,
+      charged: true,
+      timestamp: Date.now(),
+    };
+    xs.seenHintRequestIds.set(requestId, hint);
+    xs.privateHints = [hint, ...xs.privateHints].slice(0, 12);
+    this.pushEvent('xclass_hint_used', `${player.name} used a private hint key.`, {
+      actorId: player.id,
+      actorName: player.name,
+    });
+    this.emit();
+    return { ok: true, hint, charged: true };
+  }
+
+  private getActiveOrPostMatchOffer(): PartyOfferState | null {
+    if (this.phase === 'party_intermission' && this.activePartyOffer) return this.activePartyOffer;
+    if (this.phase === 'finished' && this.postMatchPartyOffer) return this.postMatchPartyOffer;
+    return null;
+  }
+
+  public submitManualPartyPrompt(
+    playerId: string,
+    rawPrompt: unknown,
+    rawKind?: unknown
+  ): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || (offer.state !== 'awaiting_manual' && !offer.exhausted)) {
+      return { ok: false, error: 'Not waiting for a manual party prompt.' };
+    }
+    const p = this.findPlayer(playerId);
+    if (!p) return { ok: false, error: 'Player not found.' };
+    if (p.id === offer.targetPlayerId && !offer.exhausted) {
+      return { ok: false, error: 'Another player should suggest the challenge prompt.' };
+    }
+    const clean = sanitizeManualPrompt(rawPrompt);
+    if (!clean.ok) return { ok: false, error: clean.error };
+
+    offer.kind = rawKind === 'truth' ? 'truth' : rawKind === 'dare' ? 'dare' : offer.kind;
+    offer.category = 'manual';
+    offer.tone = 'cinema';
+    offer.family = 'manual';
+    offer.challengeId = null;
+    offer.celebrityName = null;
+    offer.celebrityCardId = null;
+    offer.celebrityPortrait = null;
+    offer.prompt = clean.value;
+    offer.isManual = true;
+    offer.exhausted = false;
+    offer.suggestedById = p.id;
+    offer.suggestedByName = p.name;
+    offer.state = 'awaiting_manual_accept';
+    if (!offer.postMatch) this.schedulePartyTimer(offer, 30);
+    this.emit();
+    return { ok: true };
+  }
+
+  public respondManualPartyOffer(playerId: string, accept: boolean): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state !== 'awaiting_manual_accept') {
+      return { ok: false, error: 'No manual challenge awaiting approval.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      return { ok: false, error: 'Only the target player can accept or decline this prompt.' };
+    }
+    if (!accept) {
+      return this.skipPartyOffer(playerId);
+    }
+    offer.state = 'active';
+    if (offer.frozenCountdownSeconds > 0 && !offer.postMatch) {
+      this.schedulePartyTimer(offer, offer.frozenCountdownSeconds);
+    } else if (!offer.postMatch) {
+      this.clearTimer();
+      offer.deadlineAt = null;
+    }
+    this.emit();
+    return { ok: true };
+  }
+
+  public regeneratePartyOffer(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || (offer.state !== 'active' && !offer.exhausted)) {
+      return { ok: false, error: 'Cannot regenerate right now.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      return { ok: false, error: 'Only the target player can regenerate.' };
+    }
+    if (offer.regenerationsUsed >= offer.maxRegenerations) {
+      return { ok: false, error: 'No regenerations left for this challenge.' };
+    }
+    const target = this.findPlayer(offer.targetPlayerId);
+    if (!target) return { ok: false, error: 'Player not found.' };
+
+    const next = this.buildPartyOffer(target, offer.postMatch);
+    next.regenerationsUsed = offer.regenerationsUsed + 1;
+    next.maxRegenerations = offer.maxRegenerations;
+    next.settingsRevision = offer.settingsRevision;
+    next.frozenPolicy = offer.frozenPolicy;
+    next.frozenAllowSkipRestore = offer.frozenAllowSkipRestore;
+    next.frozenCountdownSeconds = offer.frozenCountdownSeconds;
+
+    if (offer.postMatch) {
+      this.postMatchPartyOffer = next;
+    } else {
+      this.activePartyOffer = next;
+      if (next.state === 'active' && !next.exhausted && next.frozenCountdownSeconds > 0) {
+        this.schedulePartyTimer(next, next.frozenCountdownSeconds);
+      }
+    }
+    this.emit();
+    return { ok: true };
+  }
+
+  public expandPartyFilters(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || !offer.exhausted) {
+      return { ok: false, error: 'Current filters are not exhausted.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      const p = this.findPlayer(playerId);
+      if (!p?.isHost) return { ok: false, error: 'Only the target player or host can expand filters.' };
+    }
+    const target = this.findPlayer(offer.targetPlayerId);
+    if (!target) return { ok: false, error: 'Player not found.' };
+
+    const next = this.buildPartyOffer(target, offer.postMatch, true);
+    next.regenerationsUsed = offer.regenerationsUsed;
+    next.maxRegenerations = offer.maxRegenerations;
+    next.settingsRevision = offer.settingsRevision;
+    next.frozenPolicy = offer.frozenPolicy;
+    next.frozenAllowSkipRestore = offer.frozenAllowSkipRestore;
+    next.frozenCountdownSeconds = offer.frozenCountdownSeconds;
+
+    if (offer.postMatch) {
+      this.postMatchPartyOffer = next;
+    } else {
+      this.activePartyOffer = next;
+      if (next.state === 'active' && !next.exhausted && next.frozenCountdownSeconds > 0) {
+        this.schedulePartyTimer(next, next.frozenCountdownSeconds);
+      }
+    }
+    this.emit();
+    return { ok: true };
+  }
+
+  public markPartyDone(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state !== 'active' || offer.exhausted) {
+      return { ok: false, error: 'No active challenge to complete.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      return { ok: false, error: 'Only the target player can mark the challenge Done.' };
+    }
+    if (offer.frozenPolicy === 'self') {
+      this.resolvePartyOffer('confirmed', true);
+      return { ok: true };
+    }
+
+    // Freeze eligible connected voters at offer completion request time!
+    const others = this.players.filter((p) => p.id !== offer.targetPlayerId && p.connected);
+    let voters: string[];
+    if (offer.frozenPolicy === 'host') {
+      const host = others.find((p) => p.isHost);
+      voters = host ? [host.id] : [];
+    } else {
+      voters = others.map((p) => p.id);
+    }
+
+    offer.eligibleVoterIds = voters;
+    offer.votes = {};
+    offer.state = 'confirming';
+
+    if (voters.length === 0) {
+      this.resolvePartyOffer('inconclusive', false);
+      return { ok: true };
+    }
+
+    if (!offer.postMatch) {
+      this.schedulePartyTimer(offer, 20); // Proposed 20s confirmation deadline
+    } else {
+      offer.deadlineAt = Date.now() + 20_000;
+    }
+    this.emit();
+    return { ok: true };
+  }
+
+  public castPartyVote(playerId: string, vote: 'confirm' | 'dispute'): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state !== 'confirming') {
+      return { ok: false, error: 'Confirmation voting is not open.' };
+    }
+    if (vote !== 'confirm' && vote !== 'dispute') {
+      return { ok: false, error: 'Invalid vote.' };
+    }
+    if (!offer.eligibleVoterIds.includes(playerId)) {
+      return { ok: false, error: 'You are not eligible to vote on this challenge.' };
+    }
+    // Idempotent duplicate vote guard
+    if (offer.votes[playerId] !== undefined) {
+      return { ok: true };
+    }
+    offer.votes[playerId] = vote;
+    this.tryResolvePartyVotesIfDecided(false);
+    return { ok: true };
+  }
+
+  public skipPartyOffer(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state === 'resolved') {
+      return { ok: false, error: 'No active challenge to skip.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      return { ok: false, error: 'Only the target player can skip their challenge.' };
+    }
+    // Never let a player dodge a pending confirmation dispute via restoreOnSkip
+    const allowSkipRestore = offer.state === 'confirming' ? false : offer.frozenAllowSkipRestore;
+    this.resolvePartyOffer('skipped', allowSkipRestore);
+    return { ok: true };
+  }
+
+  private tryResolvePartyVotesIfDecided(forceFinalize: boolean): void {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state !== 'confirming') return;
+    const outcome = evaluatePartyVotes(
+      offer.eligibleVoterIds,
+      offer.votes,
+      offer.frozenPolicy,
+      forceFinalize
+    );
+    if (outcome === null) {
+      this.emit();
+      return;
+    }
+    this.resolvePartyOffer(outcome, outcome === 'confirmed');
+  }
+
+  private handlePartyTimeout(): void {
+    const offer = this.activePartyOffer;
+    if (!offer || offer.state === 'resolved') return;
+    if (offer.state === 'confirming') {
+      this.tryResolvePartyVotesIfDecided(true);
+    } else {
+      this.resolvePartyOffer('timeout', false);
+    }
+  }
+
+  private resolvePartyOffer(
+    resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout',
+    allowRestore: boolean
+  ): void {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state === 'resolved') return;
+    if (!offer.postMatch) this.clearTimer();
+    offer.state = 'resolved';
+    offer.resolution = resolution;
+    offer.deadlineAt = null;
+
+    // Exact-once key restoration check (capped by maxRestores + cooldownTurnsLeft; postMatch never alters match!)
+    let restoredKeys = 0;
+    const xs = this.getXClassState(offer.targetPlayerId);
+    if (!offer.postMatch && allowRestore) {
+      if (xs && canRestoreKeys(xs, this.settings.xclass)) {
+        xs.keysRemaining = this.settings.xclass.hintKeysPerPlayer;
+        xs.restoresUsed += 1;
+        xs.cooldownTurnsLeft = this.settings.xclass.restoreCooldownTurns;
+        restoredKeys = xs.keysRemaining;
+        this.pushEvent(
+          'xclass_keys_restored',
+          `${offer.targetPlayerName} restored ${restoredKeys} hint keys.`,
+          { actorId: offer.targetPlayerId, actorName: offer.targetPlayerName }
+        );
+      }
+    }
+    // If no restoration happened on this completed turn, advance existing cooldown by 1 own turn
+    if (!offer.postMatch && restoredKeys === 0 && xs && xs.cooldownTurnsLeft > 0) {
+      xs.cooldownTurnsLeft -= 1;
+    }
+    offer.restoredKeys = restoredKeys;
+
+    // Privacy-safe history ONLY: ID, kind, category, result, participant, revision, timestamp (ZERO answers/manual text!)
+    this.xclassHistory.push({
+      id: generateId('xh'),
+      promptId: offer.challengeId ?? 'manual',
+      kind: offer.kind,
+      category: offer.category,
+      isManual: offer.isManual,
+      result: resolution,
+      participantId: offer.targetPlayerId,
+      settingsRevision: offer.settingsRevision,
+      timestamp: Date.now(),
+    });
+    if (this.xclassHistory.length > 60) {
+      this.xclassHistory.shift();
+    }
+
+    // Clear transient manual prompt text immediately after resolution!
+    if (offer.isManual) {
+      offer.prompt = '';
+      offer.suggestedById = null;
+      offer.suggestedByName = null;
+    }
+
+    this.pushEvent(
+      'xclass_party_resolved',
+      `Party ${offer.kind} ${resolution}${restoredKeys > 0 ? ` · +${restoredKeys} keys` : ''}.`,
+      { actorId: offer.targetPlayerId, actorName: offer.targetPlayerName }
+    );
+
+    if (offer.postMatch) {
+      this.postMatchPartyOffer = null;
+      this.emit();
+      return;
+    }
+
+    const fromId = this.pendingPrevPlayerId;
+    const skipCount = this.pendingNextSkipCount;
+    this.activePartyOffer = null;
+    this.pendingPrevPlayerId = null;
+    this.pendingNextSkipCount = 0;
+
+    this.continueTurnAfterIntermission(fromId, skipCount);
+    this.emit();
+  }
+
+  private buildPublicXClassSnapshot(playerId: string): PublicGameSnapshot['xclass'] {
+    if (this.settings.gameLevel !== 'xclass') return null;
+    const players: Record<string, PublicXClassPlayerState> = {};
+    for (const pl of this.players) {
+      const xs = this.getXClassState(pl.id);
+      players[pl.id] = {
+        keysRemaining: xs?.keysRemaining ?? 0,
+        restoresUsed: xs?.restoresUsed ?? 0,
+        cooldownTurnsLeft: xs?.cooldownTurnsLeft ?? 0,
+        partyChallengeQueued: xs?.partyChallengeQueued ?? false,
+      };
+    }
+    const selfState = this.getXClassState(playerId);
+    return {
+      settingsRevision: this.xclassSettingsRevision,
+      self: players[playerId] ?? {
+        keysRemaining: 0,
+        restoresUsed: 0,
+        cooldownTurnsLeft: 0,
+        partyChallengeQueued: false,
+      },
+      players,
+      privateHints: selfState ? [...selfState.privateHints] : [],
+      activePartyOffer: this.activePartyOffer
+        ? { ...this.activePartyOffer, votes: { ...this.activePartyOffer.votes }, eligibleVoterIds: [...this.activePartyOffer.eligibleVoterIds] }
+        : null,
+      postMatchPartyOffer: this.postMatchPartyOffer
+        ? { ...this.postMatchPartyOffer, votes: { ...this.postMatchPartyOffer.votes }, eligibleVoterIds: [...this.postMatchPartyOffer.eligibleVoterIds] }
+        : null,
+      history: [...this.xclassHistory],
     };
   }
 

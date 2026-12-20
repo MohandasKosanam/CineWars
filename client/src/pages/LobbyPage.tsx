@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Link2, LogOut, Play, Settings } from 'lucide-react';
+import { Check, Copy, Link2, LogOut, Play, Settings, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
 import type { PublicGameSnapshot, RoomSettings } from '../types';
 import { AvatarBadge } from '../components/AvatarBadge';
@@ -12,6 +12,7 @@ interface LobbyPageProps {
   onToggleReady: () => void;
   onStartGame: () => void;
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
+  onOpenXClassSettings: () => void;
   onOpenSettings: () => void;
   onLeave: () => void;
   actionError: string | null;
@@ -23,6 +24,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onToggleReady,
   onStartGame,
   onUpdateSettings,
+  onOpenXClassSettings,
   onOpenSettings,
   onLeave,
   actionError,
@@ -72,7 +74,15 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           borderBottom: '1px solid rgba(42,43,49,0.55)',
         }}
       >
-        <Wordmark size={20} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Wordmark size={20} />
+          {snapshot.settings.gameLevel === 'xclass' && (
+            <span className="xc-badge">
+              <Sparkles size={11} />
+              XClass
+            </span>
+          )}
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             className="arena-pill"
@@ -291,7 +301,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="lobby-mode">Mode</label>
+            <label htmlFor="lobby-mode">Pace</label>
             <select
               id="lobby-mode"
               className="select"
@@ -299,10 +309,32 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               value={snapshot.settings.gameMode}
               onChange={(e) => onUpdateSettings({ gameMode: e.target.value as 'classic' | 'quick' })}
             >
-              <option value="classic">Classic</option>
+              <option value="classic">Standard</option>
               <option value="quick">Quick</option>
             </select>
           </div>
+          <div className="field">
+            <label htmlFor="lobby-level">Game Level</label>
+            <select
+              id="lobby-level"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.gameLevel}
+              onChange={(e) => onUpdateSettings({ gameLevel: e.target.value as 'classic' | 'xclass' })}
+            >
+              <option value="classic">Classic</option>
+              <option value="xclass">XClass (Hints + Party)</option>
+            </select>
+          </div>
+          {snapshot.settings.gameLevel === 'xclass' && (
+            <div className="field" style={{ justifyContent: 'flex-end' }}>
+              <label>XClass Controls</label>
+              <button type="button" className="btn btn-secondary" onClick={onOpenXClassSettings}>
+                <Sparkles size={14} color="#E7C77D" />
+                {isHost ? 'Configure XClass' : 'View XClass Rules'}
+              </button>
+            </div>
+          )}
         </section>
 
         {actionError && <div className="notice error">{actionError}</div>}

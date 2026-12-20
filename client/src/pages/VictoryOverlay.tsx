@@ -1,14 +1,23 @@
-import React from 'react';
-import { RotateCcw, LogOut } from 'lucide-react';
+import React, { useState } from 'react';
+import { RotateCcw, LogOut, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
 import type { PublicGameSnapshot } from '../types';
 import { AvatarBadge } from '../components/AvatarBadge';
+import { PartyModal } from '../components/PartyModal';
 import { Starfield } from '../components/Starfield';
 
 interface VictoryOverlayProps {
   snapshot: PublicGameSnapshot;
+  serverTimeOffset: number;
   onRematch: () => void;
   onLeave: () => void;
+  onSubmitManualParty: (prompt: string, kind: 'truth' | 'dare') => void;
+  onRespondManualParty: (accept: boolean) => void;
+  onRegenerateParty: () => void;
+  onExpandPartyFilters: () => void;
+  onMarkPartyDone: () => void;
+  onPartyVote: (vote: 'confirm' | 'dispute') => void;
+  onSkipParty: () => void;
 }
 
 function formatDuration(sec: number | null): string {
@@ -20,10 +29,20 @@ function formatDuration(sec: number | null): string {
 
 export const VictoryOverlay: React.FC<VictoryOverlayProps> = ({
   snapshot,
+  serverTimeOffset,
   onRematch,
   onLeave,
+  onSubmitManualParty,
+  onRespondManualParty,
+  onRegenerateParty,
+  onExpandPartyFilters,
+  onMarkPartyDone,
+  onPartyVote,
+  onSkipParty,
 }) => {
   const winner = snapshot.players.find((p) => p.id === snapshot.winnerId);
+  const [openBonus, setOpenBonus] = useState(false);
+  const postOffer = snapshot.xclass?.postMatchPartyOffer ?? null;
 
   return (
     <div
@@ -123,6 +142,12 @@ export const VictoryOverlay: React.FC<VictoryOverlayProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'center' }}>
+          {postOffer && (
+            <button className="btn btn-secondary btn-lg" onClick={() => setOpenBonus(true)}>
+              <Sparkles size={16} color="#E7C77D" />
+              Bonus Party Challenge
+            </button>
+          )}
           <button className="btn btn-primary btn-lg" onClick={onRematch}>
             <RotateCcw size={16} />
             Play Again
@@ -133,6 +158,25 @@ export const VictoryOverlay: React.FC<VictoryOverlayProps> = ({
           </button>
         </div>
       </motion.div>
+
+      {openBonus && postOffer && snapshot.xclass && (
+        <PartyModal
+          offer={postOffer}
+          snapshot={snapshot}
+          history={snapshot.xclass.history}
+          serverTimeOffset={serverTimeOffset}
+          onSubmitManual={onSubmitManualParty}
+          onRespondManual={onRespondManualParty}
+          onRegenerate={onRegenerateParty}
+          onExpandFilters={onExpandPartyFilters}
+          onMarkDone={onMarkPartyDone}
+          onVote={onPartyVote}
+          onSkip={() => {
+            onSkipParty();
+            setOpenBonus(false);
+          }}
+        />
+      )}
     </div>
   );
 };

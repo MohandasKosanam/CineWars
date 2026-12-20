@@ -200,78 +200,132 @@
   margin-top: 0.6cqw;
 }
 
-/* Special Card Minimalist Fronts */
-.cw-special-bg {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 34%, #1C1E26 0%, #0D0E12 65%, #08090C 100%);
-  overflow: hidden;
+/* CW-005 Special Card Minimalist Fronts (200×280 logical proportions, 5:7 ratio) */
+.cw-card.is-special-v5 {
+  background: #0C0D11;
 }
 
-.cw-special-bg[data-power='cut'] {
-  background: radial-gradient(circle at 50% 32%, #24211D 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='interval'] {
-  background: radial-gradient(circle at 50% 32%, #1C212A 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='flashback'] {
-  background: radial-gradient(circle at 50% 32%, #231D29 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='crossover'] {
-  background: linear-gradient(142deg, #122424 0% 48%, #261B1A 52% 100%);
-}
-.cw-special-bg[data-power='reboot'] {
-  background: radial-gradient(circle at 50% 32%, #172520 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='double'] {
-  background: radial-gradient(circle at 50% 32%, #262019 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='climax'] {
-  background: radial-gradient(circle at 50% 32%, #2B1919 0%, #0D0E12 66%, #08090C 100%);
-}
-.cw-special-bg[data-power='twist'] {
-  background: radial-gradient(circle at 50% 32%, #1F1D2C 0%, #0D0E12 66%, #08090C 100%);
-}
-
-.cw-special-center {
+.cw-special-frame {
   position: absolute;
-  top: 20%;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 62%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 0.7cqw solid rgba(248, 247, 244, 0.14);
+  top: 13.6%;
+  left: 6.2%;
+  right: 6.2%;
+  height: 56.2%;
+  border-radius: 3.4cqw;
+  background: var(--special-panel, #18191E);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #F8F7F4;
+  overflow: hidden;
+  z-index: 2;
 }
 
-.cw-special-center::after {
-  content: '';
+.cw-corner {
   position: absolute;
-  inset: 12%;
-  border-radius: 50%;
-  border: 0.45cqw dashed rgba(230, 199, 125, 0.36);
+  width: 7.4cqw;
+  height: 7.4cqw;
+  border: 0 solid var(--accent);
+  opacity: 0.78;
+  pointer-events: none;
 }
 
-.cw-special-glyph {
-  font-family: var(--font-display);
-  font-size: 26cqw;
-  font-weight: 600;
+.cw-corner.tl { top: 4.8cqw; left: 4.8cqw; border-top-width: 1.05cqw; border-left-width: 1.05cqw; }
+.cw-corner.tr { top: 4.8cqw; right: 4.8cqw; border-top-width: 1.05cqw; border-right-width: 1.05cqw; }
+.cw-corner.bl { bottom: 4.8cqw; left: 4.8cqw; border-bottom-width: 1.05cqw; border-left-width: 1.05cqw; }
+.cw-corner.br { bottom: 4.8cqw; right: 4.8cqw; border-bottom-width: 1.05cqw; border-right-width: 1.05cqw; }
+
+.cw-special-symbol-box {
+  width: 62%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cw-special-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.cw-special-rule {
+  position: absolute;
+  top: 72.8%;
+  left: 6.2%;
+  right: 6.2%;
+  height: 0.72cqw;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0.9;
+  z-index: 3;
+}
+
+.cw-special-legend {
+  position: absolute;
+  top: 75.8%;
+  bottom: 4.6%;
+  left: 6.2%;
+  right: 6.2%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 1.35cqw;
+  z-index: 3;
+}
+
+.cw-special-eyebrow {
+  font-family: var(--font-ui);
+  font-size: 3.6cqw;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
   line-height: 1;
-  letter-spacing: -0.04em;
-  color: #F8F7F4;
 }
 
-.cw-card-instruction {
-  font-size: 4.7cqw;
-  line-height: 1.24;
-  color: rgba(248, 247, 244, 0.9);
-  border-top: 0.45cqw solid rgba(248, 247, 244, 0.24);
-  padding-top: 2cqw;
-  text-wrap: balance;
+.cw-special-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 9.2cqw;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  color: #F8F7F4;
+  white-space: nowrap;
+}
+
+.cw-special-instruction {
+  font-family: var(--font-ui);
+  font-size: 4.5cqw;
+  line-height: 1.28;
+  color: rgba(248, 247, 244, 0.88);
+  text-wrap: pretty;
+  margin-top: 0.2cqw;
+}
+
+/* Mobile-first miniature card clarity: icon + title + ID stay ultra-crisp; tap/long-press reveals full instruction */
+@container (max-width: 82px) {
+  .cw-special-instruction {
+    display: none;
+  }
+  .cw-special-frame {
+    top: 14.5%;
+    height: 60%;
+  }
+  .cw-special-rule {
+    top: 77%;
+  }
+  .cw-special-legend {
+    top: 80.5%;
+    gap: 1.8cqw;
+  }
+  .cw-special-title {
+    font-size: 10.2cqw;
+  }
+  .cw-card-brand {
+    font-size: 6cqw;
+  }
+  .cw-card-id {
+    font-size: 5.5cqw;
+  }
 }
 
 /* Signature Minimalist Special-Card Animations */

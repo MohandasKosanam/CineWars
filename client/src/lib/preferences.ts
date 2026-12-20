@@ -1,4 +1,4 @@
-import type { ActiveSession, PlayerPreferences } from '../types';
+import type { ActiveSession, HandSizePreset, PlayerPreferences } from '../types';
 
 const PREFS_KEY = 'cinewars_prefs_v2';
 const SESSION_KEY = 'cinewars_session_v2';
@@ -10,7 +10,11 @@ export const DEFAULT_PREFS: PlayerPreferences = {
   volume: 0.5,
   hapticsEnabled: true,
   reducedMotion: false,
+  handPreset: 'normal',
+  handWidth: null,
 };
+
+const VALID_HAND_PRESETS: HandSizePreset[] = ['compact', 'normal', 'large', 'expanded', 'custom'];
 
 export function loadPreferences(): PlayerPreferences {
   try {
@@ -24,6 +28,17 @@ export function loadPreferences(): PlayerPreferences {
       volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : 0.5,
       hapticsEnabled: typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true,
       reducedMotion: typeof parsed.reducedMotion === 'boolean' ? parsed.reducedMotion : false,
+      handPreset:
+        typeof parsed.handPreset === 'string' &&
+        VALID_HAND_PRESETS.includes(parsed.handPreset as HandSizePreset)
+          ? (parsed.handPreset as HandSizePreset)
+          : DEFAULT_PREFS.handPreset,
+      handWidth:
+        typeof parsed.handWidth === 'number' &&
+        Number.isFinite(parsed.handWidth) &&
+        parsed.handWidth > 0
+          ? parsed.handWidth
+          : null,
     };
   } catch {
     return { ...DEFAULT_PREFS };

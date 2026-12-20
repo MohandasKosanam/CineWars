@@ -1,6 +1,6 @@
-/* CineWars CW-003 — Bespoke Special-Card Choreography Layer
- * Strictly GPU-friendly transforms/opacity/clip-path/SVG stroke-dashoffset.
- * Always pointer-events: none — NEVER blocks user actions or authoritative state.
+/* CineWars CW-005 — Special-Card Choreography Layer (Motion Bible v1, 20 Dec 2026)
+ * Exact accent colours, 3-phase timing, measured DOM anchors, GPU-only transforms/opacity.
+ * Always pointer-events: none — NEVER blocks gameplay actions or alters authoritative state.
  */
 
 .cw-choreo-layer {
@@ -12,23 +12,25 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  --fx-accent: #E7C77D;
+  --fx-panel: #18191E;
 }
 
 .cw-choreo-scrim {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 48%, rgba(8, 9, 12, 0.28) 0%, rgba(5, 6, 8, 0.56) 100%);
+  background: radial-gradient(circle at 50% 48%, rgba(8, 9, 12, 0.26) 0%, rgba(5, 6, 8, 0.6) 100%);
   animation: cw-scrim-fade 1.15s ease both;
 }
 
 .cw-choreo-scrim.is-interval {
-  background: radial-gradient(circle at 50% 48%, rgba(8, 9, 12, 0.42) 0%, rgba(4, 5, 7, 0.72) 100%);
-  animation: cw-scrim-fade 1.25s ease both;
+  background: radial-gradient(circle at 50% 48%, rgba(8, 9, 12, 0.42) 0%, rgba(4, 5, 7, 0.74) 100%);
+  animation: cw-scrim-fade 1.2s ease both;
 }
 
 @keyframes cw-scrim-fade {
   0% { opacity: 0; }
-  18%, 74% { opacity: 1; }
+  16%, 76% { opacity: 1; }
   100% { opacity: 0; }
 }
 
@@ -40,145 +42,124 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  transform: translate(var(--fx-stage-x, 0px), var(--fx-stage-y, 0px));
 }
 
-/* Stage 1: Flying played special card entering central stack */
+/* Reduced-motion dedicated static motif (hidden normally) */
+.cw-rm-motif {
+  display: none;
+}
+
+/* Phase 1 (0–220 ms): Played special card launches from real hand / seat bounds onto centre stack */
 .cw-fly-card {
   position: absolute;
-  width: clamp(92px, 22vw, 132px);
+  width: clamp(92px, 22vw, 130px);
   z-index: 3;
-  animation: cw-fly-from-bottom 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards,
-             cw-fly-settle-out 0.42s ease 0.52s forwards;
+  animation: cw-fly-land 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+             cw-fly-settle-out 0.28s ease 0.32s forwards;
+}
+
+@keyframes cw-fly-land {
+  0% {
+    opacity: 0.2;
+    transform: translate(var(--fx-from-x, 0px), var(--fx-from-y, 185px)) scale(0.68) rotate(-5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(0.95) rotate(0deg);
+  }
 }
 
 .cw-fly-card.from-opponent {
-  animation: cw-fly-from-top 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards,
-             cw-fly-settle-out 0.42s ease 0.52s forwards;
+  animation: cw-fly-land-opp 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+             cw-fly-settle-out 0.28s ease 0.32s forwards;
 }
 
-@keyframes cw-fly-from-bottom {
-  0% { opacity: 0; transform: translateY(180px) scale(0.72) rotate(-6deg); }
-  100% { opacity: 1; transform: translateY(0) scale(0.96) rotate(0deg); }
-}
-
-@keyframes cw-fly-from-top {
-  0% { opacity: 0; transform: translateY(-165px) scale(0.68) rotate(5deg); }
-  100% { opacity: 1; transform: translateY(0) scale(0.96) rotate(0deg); }
+@keyframes cw-fly-land-opp {
+  0% {
+    opacity: 0.2;
+    transform: translate(var(--fx-from-x, 0px), var(--fx-from-y, -170px)) scale(0.64) rotate(5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(0.95) rotate(0deg);
+  }
 }
 
 @keyframes cw-fly-settle-out {
-  0% { opacity: 1; transform: scale(0.96); }
-  100% { opacity: 0; transform: scale(0.84) translateY(8px); }
+  0% { opacity: 1; transform: scale(0.95); }
+  100% { opacity: 0; transform: scale(0.84) translateY(6px); }
 }
 
-/* Paired outgoing / incoming celebrity cards for Flashback, Crossover & Cut */
+/* Outgoing / incoming celebrity cards match real center card width 1:1 */
 .cw-swap-card {
   position: absolute;
-  width: clamp(104px, 24vw, 148px);
+  width: var(--fx-center-w, clamp(104px, 24vw, 156px));
   z-index: 4;
 }
 
-/* Caption tag anchored cleanly beneath the visual object */
+/* Caption pill centered horizontally directly beneath the center card — zero overlap or edge clipping */
 .cw-choreo-caption {
-  position: absolute;
-  bottom: 12px;
+  position: fixed;
+  left: 50%;
+  top: calc(50% + var(--fx-stage-y, 0px) + (var(--fx-center-w, 138px) * 0.7) + 28px);
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(17, 18, 22, 0.94);
-  border: 1px solid rgba(230, 199, 125, 0.45);
+  background: rgba(12, 13, 17, 0.96);
+  border: 1px solid color-mix(in srgb, var(--fx-accent) 55%, transparent);
   color: #F8F7F4;
   font-size: 12px;
   font-weight: 500;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.015em;
   white-space: nowrap;
-  z-index: 8;
+  max-width: min(92vw, 390px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 12;
   animation: cw-caption-pop 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .cw-choreo-caption strong {
-  color: var(--star-gold);
-  font-weight: 600;
+  color: var(--fx-accent);
+  font-weight: 700;
 }
 
 @keyframes cw-caption-pop {
-  0% { opacity: 0; transform: translateY(10px); }
-  18%, 78% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; transform: translateY(-6px); }
+  0% { opacity: 0; transform: translate(-50%, 10px); }
+  18%, 78% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -6px); }
 }
 
-/* --- 1. FLASHBACK: Rewind double chevrons + reverse stack slide --- */
-.cw-flashback-out {
-  animation: cw-fb-out 0.72s cubic-bezier(0.4, 0, 0.2, 1) 0.22s both;
-}
-.cw-flashback-in {
-  animation: cw-fb-in 0.76s cubic-bezier(0.22, 1, 0.36, 1) 0.28s both;
-}
-@keyframes cw-fb-out {
-  0% { opacity: 1; transform: translateX(0) scale(1); }
-  100% { opacity: 0; transform: translateX(128px) rotate(6deg) scale(0.88); }
-}
-@keyframes cw-fb-in {
-  0% { opacity: 0; transform: translateX(-136px) rotate(-6deg) scale(0.88); }
-  100% { opacity: 1; transform: translateX(0) rotate(0) scale(1); }
-}
-
-.cw-motif-rewind {
-  position: relative;
-  z-index: 7;
-  animation: cw-rewind-drift 1.05s cubic-bezier(0.22, 1, 0.36, 1) both;
-  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.85));
-}
-@keyframes cw-rewind-drift {
-  0% { opacity: 0; transform: translateX(28px) scale(0.86); }
-  22% { opacity: 1; transform: translateX(0) scale(1); }
-  55% { opacity: 1; transform: translateX(-12px) scale(1); }
-  78% { opacity: 0.9; transform: translateX(-18px) scale(0.96); }
-  100% { opacity: 0; transform: translateX(-34px) scale(0.9); }
-}
-
-.cw-rewind-chev-1 {
-  animation: cw-chev-pulse 0.52s ease-in-out infinite;
-}
-.cw-rewind-chev-2 {
-  animation: cw-chev-pulse 0.52s ease-in-out 0.14s infinite;
-}
-@keyframes cw-chev-pulse {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
-
-/* --- 2. DIRECTOR'S CUT: Hinged SVG clapperboard open/slam + split cut --- */
+/* --- 1. DIRECTOR'S CUT (0–220 / 220–650 / 650–1050 ms · #E7C77D) --- */
 .cw-clapper-wrap {
   position: relative;
   z-index: 9;
-  width: 158px;
-  height: 140px;
-  margin-bottom: 18px;
-  filter: drop-shadow(0 18px 38px rgba(0, 0, 0, 0.9));
-  animation: cw-clapper-life 1.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+  width: 148px;
+  height: 134px;
+  filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.9));
+  animation: cw-clapper-life 0.68s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
 }
 
 @keyframes cw-clapper-life {
-  0% { opacity: 0; transform: translateY(-28px) scale(0.84); }
-  16%, 72% { opacity: 1; transform: translateY(0) scale(1); }
-  100% { opacity: 0; transform: translateY(-18px) scale(0.9); }
+  0% { opacity: 0; transform: translateY(-22px) scale(0.84); }
+  20%, 74% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: scale(0.88); }
 }
 
 .cw-clapper-arm {
   transform-box: fill-box;
-  transform-origin: 6% 88%;
-  animation: cw-clapper-snap 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+  transform-origin: 8% 88%;
+  animation: cw-clapper-snap 0.56s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
 }
 
 @keyframes cw-clapper-snap {
   0% { transform: rotate(-6deg); }
-  36% { transform: rotate(-34deg); }
-  54% { transform: rotate(2deg); }
-  62% { transform: rotate(0deg); }
-  100% { transform: rotate(0deg); }
+  38% { transform: rotate(-30deg); }
+  62% { transform: rotate(4deg); }
+  74%, 100% { transform: rotate(1deg); }
 }
 
 .cw-cut-flash {
@@ -186,9 +167,9 @@
   left: -40vw;
   right: -40vw;
   height: 2px;
-  background: linear-gradient(90deg, transparent 0%, #F8F7F4 35%, #E6C77D 50%, #F8F7F4 65%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, #F8F7F4 35%, #E7C77D 50%, #F8F7F4 65%, transparent 100%);
   z-index: 10;
-  animation: cw-cut-slice 0.42s ease 0.56s both;
+  animation: cw-cut-slice 0.32s ease 0.54s both;
 }
 
 @keyframes cw-cut-slice {
@@ -197,123 +178,239 @@
   100% { opacity: 0; transform: scaleX(1.2); }
 }
 
-/* --- 3. INTERVAL: Pause bars + skip directional arc --- */
+.cw-cut-new-in {
+  animation: cw-cut-reveal 0.44s cubic-bezier(0.22, 1, 0.36, 1) 0.6s both;
+}
+
+@keyframes cw-cut-reveal {
+  0% { opacity: 0; transform: scale(0.88); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* --- 2. INTERVAL (0–220 / 220–650 / 650–1100 ms · #8ED6F1) --- */
 .cw-motif-pause {
   position: relative;
-  z-index: 8;
+  z-index: 9;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  animation: cw-pause-hold 1.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  gap: 14px;
+  animation: cw-pause-hold 1.1s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
 }
 
 @keyframes cw-pause-hold {
-  0% { opacity: 0; transform: scale(0.84); }
-  18%, 74% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0.94); }
+  0% { opacity: 0; transform: scale(0.86); }
+  18%, 78% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.95); }
 }
 
-.cw-skip-arc {
-  stroke-dasharray: 240;
-  stroke-dashoffset: 240;
-  animation: cw-arc-draw 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.25s forwards;
+.cw-interval-arrow {
+  animation: cw-skip-nudge 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
 }
 
-@keyframes cw-arc-draw {
-  to { stroke-dashoffset: 0; }
+@keyframes cw-skip-nudge {
+  0% { opacity: 0; transform: translateX(-10px); }
+  100% { opacity: 1; transform: translateX(0); }
 }
 
-/* --- 4. CROSSOVER: Industry shift Telugu <-> Tamil + opposing arrows --- */
-.cw-crossover-out {
-  animation: cw-xo-out 0.68s cubic-bezier(0.4, 0, 0.2, 1) 0.24s both;
-}
-.cw-crossover-in {
-  animation: cw-xo-in 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.3s both;
-}
-@keyframes cw-xo-out {
-  0% { opacity: 1; transform: translateX(0) rotateY(0); }
-  100% { opacity: 0; transform: translateX(-140px) rotateY(-24deg) scale(0.86); }
-}
-@keyframes cw-xo-in {
-  0% { opacity: 0; transform: translateX(140px) rotateY(24deg) scale(0.86); }
-  100% { opacity: 1; transform: translateX(0) rotateY(0) scale(1); }
-}
-
-.cw-crossover-banner {
-  position: relative;
-  z-index: 9;
+.cw-interval-track {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
-  padding: 10px 20px;
+  gap: 8px;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(17, 18, 22, 0.96);
-  border: 1px solid rgba(248, 247, 244, 0.24);
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  animation: cw-xo-pill 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+  background: rgba(19, 31, 37, 0.94);
+  border: 1px solid rgba(142, 214, 241, 0.4);
 }
 
-.cw-crossover-from { color: var(--text-tertiary); }
-.cw-crossover-to { color: var(--star-gold); }
+.cw-seat-node {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: #F8F7F4;
+  border: 1.5px solid rgba(248, 247, 244, 0.32);
+}
 
+.cw-seat-node.is-skipped-node {
+  opacity: 0.6;
+  border-color: #8ED6F1;
+  color: #9B9CA5;
+}
+
+.cw-seat-slash {
+  position: absolute;
+  width: 28px;
+  height: 2px;
+  background: #8ED6F1;
+  transform: rotate(-45deg);
+  border-radius: 2px;
+}
+
+.cw-seat-node.is-next-node {
+  border-color: #8ED6F1;
+  background: rgba(142, 214, 241, 0.16);
+  animation: cw-next-seat-pop 0.4s cubic-bezier(0.22, 1, 0.36, 1) 0.56s both;
+}
+
+@keyframes cw-next-seat-pop {
+  0% { opacity: 0.45; transform: scale(0.84); }
+  100% { opacity: 1; transform: scale(1.06); }
+}
+
+.cw-seat-connector {
+  width: 16px;
+  height: 2px;
+  background: rgba(142, 214, 241, 0.45);
+}
+
+/* --- 3. FLASHBACK (0–220 / 220–650 / 650–1100 ms · #C6B4FF) --- */
+.cw-flashback-out {
+  animation: cw-fb-out 0.52s cubic-bezier(0.4, 0, 0.2, 1) 0.22s both;
+}
+
+.cw-flashback-in {
+  animation: cw-fb-in 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.52s both;
+}
+
+@keyframes cw-fb-out {
+  0% { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(132px) rotate(5deg) scale(0.88); }
+}
+
+@keyframes cw-fb-in {
+  0% { opacity: 0; transform: translateX(-136px) rotate(-5deg) scale(0.88); }
+  100% { opacity: 1; transform: translateX(0) rotate(0) scale(1); }
+}
+
+.cw-motif-rewind {
+  position: relative;
+  z-index: 8;
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.85));
+  animation: cw-rewind-drift 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+@keyframes cw-rewind-drift {
+  0% { opacity: 0; transform: translateX(26px) scale(0.88); }
+  24% { opacity: 1; transform: translateX(0) scale(1); }
+  75% { opacity: 1; transform: translateX(-16px) scale(1); }
+  100% { opacity: 0; transform: translateX(-32px) scale(0.9); }
+}
+
+.cw-rewind-chev-1 { animation: cw-chev-pulse 0.42s ease-in-out infinite; }
+.cw-rewind-chev-2 { animation: cw-chev-pulse 0.42s ease-in-out 0.12s infinite; }
+
+@keyframes cw-chev-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
+/* --- 4. CROSSOVER (0–220 / 220–680 / 680–1150 ms · #74DABD) --- */
+.cw-crossover-out {
+  animation: cw-xo-out 0.52s cubic-bezier(0.4, 0, 0.2, 1) 0.22s both;
+}
+
+.cw-crossover-in {
+  animation: cw-xo-in 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.56s both;
+}
+
+@keyframes cw-xo-out {
+  0% { opacity: 1; transform: translateX(0) scale(1); }
+  100% { opacity: 0; transform: translateX(-138px) rotateY(-20deg) scale(0.86); }
+}
+
+@keyframes cw-xo-in {
+  0% { opacity: 0; transform: translateX(138px) rotateY(20deg) scale(0.86); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.cw-crossover-lanes {
+  position: relative;
+  z-index: 9;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(18, 35, 32, 0.9);
+  border: 1px solid rgba(116, 218, 189, 0.4);
+  animation: cw-xo-pill 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+}
+
+.cw-xo-lane-top { animation: cw-lane-right 0.56s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both; }
+.cw-xo-lane-bot { animation: cw-lane-left 0.56s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both; }
+
+@keyframes cw-lane-right {
+  0% { opacity: 0.4; transform: translateX(-14px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+@keyframes cw-lane-left {
+  0% { opacity: 0.4; transform: translateX(14px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
 @keyframes cw-xo-pill {
-  0% { opacity: 0; transform: scale(0.88); }
-  20%, 78% { opacity: 1; transform: scale(1); }
+  0% { opacity: 0; transform: scale(0.86); }
+  20%, 76% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(1.04); }
 }
 
-/* --- 5. REBOOT: Circular reset + cards withdrawing & dealing back --- */
+/* --- 5. REBOOT (0–220 / 220–720 / 720–1250 ms · #A4E3A0) --- */
 .cw-reboot-ring {
   position: relative;
   z-index: 8;
-  animation: cw-reboot-spin 1.1s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cw-reboot-spin 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
 }
 
 @keyframes cw-reboot-spin {
   0% { opacity: 0; transform: rotate(-90deg) scale(0.8); }
   22% { opacity: 1; transform: rotate(0deg) scale(1); }
-  75% { opacity: 1; transform: rotate(270deg) scale(1); }
+  76% { opacity: 1; transform: rotate(270deg) scale(1); }
   100% { opacity: 0; transform: rotate(360deg) scale(0.88); }
 }
 
 .cw-reboot-card-strip {
   position: absolute;
-  bottom: 64px;
+  bottom: 58px;
   display: flex;
   gap: 8px;
   z-index: 7;
 }
 
 .cw-reboot-mini {
-  width: 40px;
-  height: 56px;
+  width: 44px;
+  height: 62px;
   border-radius: 4px;
   overflow: hidden;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.75);
-  animation: cw-reboot-swap 1.05s cubic-bezier(0.22, 1, 0.36, 1) both;
+  border: 1px solid rgba(164, 227, 160, 0.55);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.78);
+  animation: cw-reboot-swap 1.02s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
 }
 
-.cw-reboot-mini:nth-child(2) { animation-delay: 0.08s; }
-.cw-reboot-mini:nth-child(3) { animation-delay: 0.16s; }
+.cw-reboot-mini img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cw-reboot-mini:nth-child(2) { animation-delay: 0.25s; }
+.cw-reboot-mini:nth-child(3) { animation-delay: 0.32s; }
 
 @keyframes cw-reboot-swap {
-  0% { opacity: 0; transform: translateY(72px) scale(0.8); }
-  30% { opacity: 1; transform: translateY(0) scale(1); }
-  48% { opacity: 0.2; transform: translateY(-76px) scale(0.75) rotate(-8deg); }
-  68% { opacity: 1; transform: translateY(0) scale(1.04) rotate(0); }
-  100% { opacity: 0; transform: translateY(68px) scale(0.82); }
+  0% { opacity: 0; transform: translate(0px, 78px) scale(0.8); }
+  28% { opacity: 1; transform: translate(0px, 0px) scale(1); }
+  52% { opacity: 0.25; transform: translate(calc(var(--fx-deck-x, -90px) * 0.65), -68px) scale(0.76) rotate(-7deg); }
+  74% { opacity: 1; transform: translate(0px, 0px) scale(1.03) rotate(0deg); }
+  100% { opacity: 0; transform: translate(0px, 68px) scale(0.84); }
 }
 
-/* --- 6. DOUBLE TAKE: Two overlapping cinema frames + 2x emblem --- */
+/* --- 6. DOUBLE TAKE (0–220 / 220–700 / 700–1050 ms · #F4BA83) --- */
 .cw-double-frames {
   position: relative;
-  width: 170px;
-  height: 150px;
+  width: 168px;
+  height: 120px;
   z-index: 8;
   display: flex;
   align-items: center;
@@ -323,125 +420,164 @@
 .cw-double-frame {
   position: absolute;
   width: 102px;
-  height: 138px;
-  border-radius: 8px;
-  border: 2px solid rgba(248, 247, 244, 0.85);
-  background: rgba(17, 18, 22, 0.72);
+  height: 76px;
+  border-radius: 10px;
+  border: 3px solid #F8F7F4;
+  background: rgba(38, 28, 20, 0.92);
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  padding: 6px 8px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--star-gold);
+  align-items: center;
+  justify-content: center;
 }
 
 .cw-double-frame.f1 {
-  animation: cw-frame-one 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cw-frame-one 0.92s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
 }
+
 .cw-double-frame.f2 {
-  animation: cw-frame-two 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+  border-color: #F4BA83;
+  animation: cw-frame-two 0.92s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
 }
 
 @keyframes cw-frame-one {
   0% { opacity: 0; transform: translate(0, 0) scale(0.86); }
-  22% { opacity: 1; transform: translate(-24px, -6px) rotate(-6deg) scale(1); }
-  76% { opacity: 1; transform: translate(-28px, -6px) rotate(-7deg) scale(1); }
-  100% { opacity: 0; transform: translate(-36px, -10px) rotate(-8deg) scale(0.9); }
+  26%, 76% { opacity: 1; transform: translate(-24px, -14px) scale(1); }
+  100% { opacity: 0; transform: translate(-32px, -18px) scale(0.92); }
 }
+
 @keyframes cw-frame-two {
   0% { opacity: 0; transform: translate(0, 0) scale(0.86); }
-  26% { opacity: 1; transform: translate(24px, 6px) rotate(6deg) scale(1); }
-  76% { opacity: 1; transform: translate(28px, 6px) rotate(7deg) scale(1); }
-  100% { opacity: 0; transform: translate(36px, 10px) rotate(8deg) scale(0.9); }
+  28%, 76% { opacity: 1; transform: translate(22px, 14px) scale(1); }
+  100% { opacity: 0; transform: translate(30px, 18px) scale(0.92); }
 }
 
 .cw-double-emblem {
-  position: relative;
-  z-index: 10;
   font-family: var(--font-display);
-  font-size: 54px;
+  font-size: 36px;
   font-weight: 700;
   letter-spacing: -0.04em;
   color: #F8F7F4;
-  text-shadow: 0 10px 28px rgba(0, 0, 0, 0.9);
-  animation: cw-2x-pop 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes cw-2x-pop {
-  0% { opacity: 0; transform: scale(0.5); }
-  24%, 76% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.18); }
+.cw-double-progress {
+  position: relative;
+  z-index: 10;
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(38, 28, 20, 0.94);
+  border: 1px solid rgba(244, 186, 131, 0.55);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: #F8F7F4;
+  animation: cw-2x-badge 0.56s cubic-bezier(0.22, 1, 0.36, 1) 0.48s both;
 }
 
-/* --- 7. CLIMAX: Countdown stopwatch compressing 100% -> 50% --- */
+.cw-double-sep {
+  color: #F4BA83;
+}
+
+@keyframes cw-2x-badge {
+  0% { opacity: 0; transform: translateY(8px) scale(0.92); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* --- 7. CLIMAX (0–220 / 220–700 / 700–1100 ms · #F6A2A9) --- */
 .cw-climax-clock {
   position: relative;
-  z-index: 8;
+  z-index: 9;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  animation: cw-clock-life 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+  gap: 10px;
+  animation: cw-clock-life 1.08s cubic-bezier(0.22, 1, 0.36, 1) 0.14s both;
 }
 
 @keyframes cw-clock-life {
   0% { opacity: 0; transform: scale(0.86); }
-  18% { opacity: 1; transform: scale(1); }
-  58% { opacity: 1; transform: scale(0.94); }
-  78% { opacity: 1; transform: scale(0.98); }
-  100% { opacity: 0; transform: scale(0.9); }
+  18%, 78% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.92); }
 }
 
 .cw-climax-sweep {
-  stroke-dasharray: 289;
+  stroke-dasharray: 251.3;
   stroke-dashoffset: 0;
-  animation: cw-compress-half 0.72s cubic-bezier(0.4, 0, 0.2, 1) 0.22s forwards;
+  animation: cw-compress-half 0.52s cubic-bezier(0.4, 0, 0.2, 1) 0.24s forwards;
 }
 
 @keyframes cw-compress-half {
-  to { stroke-dashoffset: 144.5; }
+  to { stroke-dashoffset: 125.65; }
 }
 
-/* --- 8. PLOT TWIST: Orbital direction ring reversing CW <-> CCW --- */
+.cw-climax-badge {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(43, 25, 28, 0.94);
+  border: 1px solid rgba(246, 162, 169, 0.52);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: #F8F7F4;
+  animation: cw-2x-badge 0.42s cubic-bezier(0.22, 1, 0.36, 1) 0.52s both;
+}
+
+/* --- 8. PLOT TWIST (0–220 / 220–720 / 720–1200 ms · #B7C4FF) --- */
 .cw-twist-orbit {
   position: relative;
-  z-index: 8;
-  width: 220px;
-  height: 220px;
+  z-index: 9;
+  width: 196px;
+  height: 196px;
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: cw-twist-life 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: cw-twist-life 1.18s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
 }
 
 @keyframes cw-twist-life {
-  0% { opacity: 0; transform: scale(0.76); }
-  18%, 76% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.08); }
+  0% { opacity: 0; transform: scale(0.8); }
+  18%, 78% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.06); }
 }
 
 .cw-twist-ring-svg {
-  animation: cw-twist-reverse 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+  animation: cw-twist-reverse 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
 }
 
 .cw-twist-ring-svg.to-ccw {
-  animation: cw-twist-reverse-ccw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+  animation: cw-twist-reverse-ccw 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
 }
 
 @keyframes cw-twist-reverse {
   0% { transform: rotate(0deg); }
-  36% { transform: rotate(-75deg); }
-  100% { transform: rotate(190deg); }
+  36% { transform: rotate(-68deg); }
+  100% { transform: rotate(185deg); }
 }
 
 @keyframes cw-twist-reverse-ccw {
   0% { transform: rotate(0deg); }
-  36% { transform: rotate(75deg); }
-  100% { transform: rotate(-190deg); }
+  36% { transform: rotate(68deg); }
+  100% { transform: rotate(-185deg); }
 }
 
-/* Skipped/Climax seat badges */
+.cw-twist-readout {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.cw-twist-old { color: #F8F7F4; opacity: 0.65; }
+.cw-twist-arrow { color: #B7C4FF; }
+.cw-twist-new { color: #B7C4FF; }
+
+/* Skipped / Climax seat badges */
 .seat-badge-tag {
   position: absolute;
   top: -9px;
@@ -451,20 +587,24 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  background: var(--star-gold);
+  background: #8ED6F1;
   color: #08090C;
   white-space: nowrap;
   z-index: 6;
 }
 
 .seat-badge-tag.is-climax {
-  background: var(--status-danger);
+  background: #F6A2A9;
   color: #08090C;
 }
 
 .opponent-seat.is-climax-target {
-  border-color: var(--status-danger);
-  animation: cw-climax-seat 1.15s ease both;
+  border-color: #F6A2A9;
+  animation: cw-climax-seat 1.1s ease both;
+}
+
+.opponent-seat.is-skipped {
+  border-color: #8ED6F1 !important;
 }
 
 @keyframes cw-climax-seat {
@@ -472,35 +612,87 @@
   35%, 65% { transform: scale(0.96); }
 }
 
-/* Reduced-Motion Alternative: crisp, low-motion motif crossfade only */
+/* Reduced-Motion Alternative (PDF pp. 5–9): static power icon + confirmed caption with brief opacity fade only */
 .reduced-motion .cw-fly-card,
 .reduced-motion .cw-swap-card,
-.reduced-motion .cw-clapper-arm,
+.reduced-motion .cw-clapper-wrap,
+.reduced-motion .cw-cut-flash,
+.reduced-motion .cw-motif-pause,
+.reduced-motion .cw-motif-rewind,
+.reduced-motion .cw-crossover-lanes,
 .reduced-motion .cw-reboot-ring,
-.reduced-motion .cw-reboot-mini,
-.reduced-motion .cw-twist-ring-svg,
-.reduced-motion .cw-rewind-chev-1,
-.reduced-motion .cw-rewind-chev-2,
-.reduced-motion .cw-skip-arc,
-.reduced-motion .cw-climax-sweep {
-  animation: none !important;
-  transform: none !important;
-}
-
-.reduced-motion .cw-fly-card {
+.reduced-motion .cw-reboot-card-strip,
+.reduced-motion .cw-double-frames,
+.reduced-motion .cw-double-progress,
+.reduced-motion .cw-climax-clock,
+.reduced-motion .cw-twist-orbit {
   display: none !important;
 }
 
+.reduced-motion .cw-rm-motif {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--fx-panel);
+  border: 1.5px solid color-mix(in srgb, var(--fx-accent) 60%, transparent);
+  animation: cw-rm-fade 0.85s ease both;
+}
+
+.reduced-motion .cw-rm-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.reduced-motion .cw-choreo-caption {
+  animation: cw-rm-fade 0.85s ease both;
+}
+
+@keyframes cw-rm-fade {
+  0% { opacity: 0; }
+  20%, 76% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .cw-fly-card { display: none !important; }
-  .cw-clapper-arm,
+  .cw-fly-card,
+  .cw-swap-card,
+  .cw-clapper-wrap,
+  .cw-cut-flash,
+  .cw-motif-pause,
+  .cw-motif-rewind,
+  .cw-crossover-lanes,
   .cw-reboot-ring,
-  .cw-twist-ring-svg,
-  .cw-rewind-chev-1,
-  .cw-rewind-chev-2,
-  .cw-skip-arc,
-  .cw-climax-sweep {
-    animation: none !important;
-    transform: none !important;
+  .cw-reboot-card-strip,
+  .cw-double-frames,
+  .cw-double-progress,
+  .cw-climax-clock,
+  .cw-twist-orbit {
+    display: none !important;
+  }
+
+  .cw-rm-motif {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 112px;
+    padding: 18px;
+    border-radius: 16px;
+    background: var(--fx-panel);
+    border: 1.5px solid color-mix(in srgb, var(--fx-accent) 60%, transparent);
+    animation: cw-rm-fade 0.85s ease both;
+  }
+
+  .cw-rm-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .cw-choreo-caption {
+    animation: cw-rm-fade 0.85s ease both;
   }
 }

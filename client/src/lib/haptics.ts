@@ -1,21 +1,21 @@
 import type { SpecialPower } from '../types';
 
 /**
- * Centralized, optional haptic feedback manager for CineWars.
- * - Detects browser support (`navigator.vibrate`) cleanly before calling.
- * - Silently degrades to a no-op on unsupported devices (e.g., iOS Safari, desktop browsers).
- * - Uses restrained, distinguishable patterns tailored to each game action and special power.
- * - Independently controllable via user haptics preference.
+ * CW-005 Centralized Haptic Feedback Manager for CineWars.
+ * - Special-power millisecond patterns match the CineWars Design & Motion Bible verbatim.
+ * - Detects browser support (`navigator.vibrate`) and `userActivation.hasBeenActive` cleanly.
+ * - Silently degrades to a no-op on unsupported browsers (iOS Safari, desktop browsers).
+ * - Never claims native Taptic Engine capabilities where browsers cannot provide them.
  */
-const POWER_PATTERNS: Record<SpecialPower, number[]> = {
-  cut: [26, 32, 14],              // Crisp clapperboard snap
-  interval: [36, 56, 36],         // Deliberate two-beat pause
-  flashback: [12, 18, 12, 18, 22], // Film rewind ticks
-  crossover: [18, 24, 18, 24],    // Dual-industry cross-shift
-  reboot: [14, 16, 14, 16, 14],   // Card riffle / reset ripple
-  double: [20, 42, 20],           // Clean twin 2x pulse
-  climax: [16, 20, 26, 18, 38],   // Escalating tension compression
-  twist: [24, 18, 18, 24],        // Rotational turn-back
+export const POWER_HAPTIC_PATTERNS: Record<SpecialPower, number[]> = {
+  cut: [28],                        // Crisp single clapperboard snap
+  interval: [18, 45, 18],           // Deliberate pause + skip tick
+  flashback: [22, 45, 22],          // Reverse tape rewind pulse
+  crossover: [18, 35, 30],          // Dual-industry cross shift
+  reboot: [16, 35, 16, 35, 16],     // Card riffle / reset ripple
+  double: [25, 70, 25],             // Twin camera-shutter taps
+  climax: [18, 30, 45],             // Escalating timer compression
+  twist: [16, 30, 20, 30, 30],      // Reversed orbital sweep
 };
 
 class CineHapticsEngine {
@@ -31,7 +31,6 @@ class CineHapticsEngine {
 
   private pulse(pattern: number | number[]): void {
     if (!this.enabled || !this.isSupported()) return;
-    // Avoid browser console error when a server event arrives before the user's first gesture
     const ua = (navigator as unknown as { userActivation?: { hasBeenActive: boolean } }).userActivation;
     if (ua && !ua.hasBeenActive) return;
     try {
@@ -70,6 +69,10 @@ class CineHapticsEngine {
     this.pulse([8, 18, 8]);
   }
 
+  public roomJoin(): void {
+    this.pulse([10, 20, 14]);
+  }
+
   public validMovie(): void {
     this.pulse([18, 30, 26]);
   }
@@ -94,12 +97,20 @@ class CineHapticsEngine {
     this.pulse(20);
   }
 
+  public handSizeTick(): void {
+    this.pulse(8);
+  }
+
   public special(power: SpecialPower): void {
-    this.pulse(POWER_PATTERNS[power] ?? [20, 24, 20]);
+    this.pulse(POWER_HAPTIC_PATTERNS[power] ?? [20, 24, 20]);
   }
 
   public victory(): void {
     this.pulse([22, 30, 22, 30, 48]);
+  }
+
+  public defeat(): void {
+    this.pulse([32, 36, 18]);
   }
 }
 

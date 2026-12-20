@@ -8,6 +8,9 @@
   overflow: hidden;
   z-index: 1;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  /* CW-004 hand sizing variables (updated at runtime by the resize handle) */
+  --hand-card-w: clamp(88px, 26vw, 128px);
+  --hand-advance: var(--hand-card-w);
 }
 
 /* Minimal top bar inside gameplay */
@@ -177,23 +180,26 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: clamp(8px, 1.5vh, 14px);
+  gap: clamp(6px, 1.4vh, 14px);
   padding: 8px 20px 10px;
   position: relative;
+  container: arena-center / size;
 }
 
 .table-stage {
+  /* Center cards scale continuously with the height left after the hand dock */
+  --stage-card-w: clamp(64px, min(calc((100cqh - 118px) / 1.4), 42cqw), 178px);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(18px, 4.5vw, 52px);
+  gap: clamp(14px, 4vw, 52px);
   width: 100%;
   min-height: 0;
 }
 
 .deck-stack {
   position: relative;
-  width: clamp(86px, min(12.5vw, 16vh), 136px);
+  width: calc(var(--stage-card-w) * 0.66);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -243,7 +249,7 @@
 
 .center-card-slot {
   position: relative;
-  width: clamp(112px, min(16.5vw, 19.5vh), 178px);
+  width: var(--stage-card-w);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -265,7 +271,7 @@
 }
 
 .prev-card-slot {
-  width: clamp(64px, min(8.8vw, 11.5vh), 98px);
+  width: calc(var(--stage-card-w) * 0.54);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -336,13 +342,101 @@
 /* Local Player Hand Dock */
 .arena-hand-dock {
   flex-shrink: 0;
-  border-top: 1px solid rgba(42, 43, 49, 0.75);
   background: rgba(8, 9, 12, 0.96);
-  padding: 10px 16px max(12px, env(safe-area-inset-bottom));
+  padding: 0 0 max(10px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   z-index: 8;
+}
+
+/* CW-004 Visible draggable hand resize handle (replaces the old separator) */
+.hand-resize-handle {
+  position: relative;
+  flex-shrink: 0;
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-top: 1px solid rgba(42, 43, 49, 0.75);
+  background: linear-gradient(to bottom, rgba(24, 25, 30, 0.5), rgba(8, 9, 12, 0));
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: ns-resize;
+}
+
+.hand-resize-handle::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(248, 247, 244, 0.16), transparent);
+  pointer-events: none;
+}
+
+.hand-resize-handle:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: -3px;
+}
+
+.hand-resize-grip {
+  width: 46px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(248, 247, 244, 0.34);
+  transition: background-color 160ms, width 160ms;
+  pointer-events: none;
+}
+
+.hand-resize-handle:hover .hand-resize-grip,
+.hand-resize-handle:focus-visible .hand-resize-grip,
+.hand-resize-handle.is-dragging .hand-resize-grip {
+  background: rgba(248, 247, 244, 0.8);
+  width: 58px;
+}
+
+.hand-resize-handle.is-dragging .hand-resize-grip {
+  background: var(--text-primary);
+}
+
+.hand-resize-label {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.hand-resize-handle.is-dragging .hand-resize-label {
+  color: var(--text-secondary);
+}
+
+.arena.is-resizing-hand {
+  cursor: ns-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.arena.is-resizing-hand .hand-strip,
+.arena.is-resizing-hand .hand-controls {
+  pointer-events: none;
+}
+
+html.is-hand-resizing,
+html.is-hand-resizing body {
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .hand-controls {
@@ -353,6 +447,8 @@
   max-width: 1120px;
   width: 100%;
   margin: 0 auto;
+  padding: 0 16px;
+  flex-shrink: 0;
 }
 
 .hand-status {
@@ -361,6 +457,13 @@
   gap: 10px;
   font-size: 12.5px;
   color: var(--text-secondary);
+}
+
+.hand-expand-btn {
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  flex-shrink: 0;
 }
 
 .hand-actions {
@@ -375,10 +478,13 @@
   justify-content: center;
   gap: 0;
   overflow-x: auto;
-  overflow-y: visible;
-  padding: 14px 18px 4px;
+  overflow-y: hidden;
+  padding: clamp(16px, calc(var(--hand-card-w) * 0.1 + 8px), 34px) 16px 4px;
   scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-behavior: auto;
+  touch-action: pan-x;
 }
 
 .hand-strip.is-scrollable {
@@ -387,26 +493,25 @@
 
 .hand-card-wrap {
   flex: 0 0 auto;
-  width: clamp(92px, min(11.5vw, 15vh), 126px);
-  margin-left: 10px;
+  width: var(--hand-card-w);
+  margin-left: calc(var(--hand-advance) - var(--hand-card-w));
   position: relative;
-  transition: transform 200ms var(--ease-cinematic), margin 200ms var(--ease-cinematic);
+  transition: transform 200ms var(--ease-cinematic), width 200ms var(--ease-cinematic), margin-left 200ms var(--ease-cinematic);
   cursor: pointer;
+  -webkit-touch-callout: none;
 }
 
-.hand-strip.is-scrollable .hand-card-wrap {
-  margin-left: -18px;
+.arena.is-resizing-hand .hand-card-wrap {
+  transition: none !important;
 }
 
-.hand-strip.is-scrollable .hand-card-wrap:first-child,
 .hand-card-wrap:first-child {
   margin-left: 0;
 }
 
 .hand-card-wrap.is-selected {
-  transform: translateY(-18px) scale(1.05);
+  transform: translateY(-14px) scale(1.04);
   z-index: 25 !important;
-  margin-right: 10px;
 }
 
 @media (hover: hover) {
@@ -414,6 +519,32 @@
     transform: translateY(-10px);
     z-index: 15 !important;
   }
+}
+
+/* Larger hand tiers tighten center spacing without hiding game information */
+.arena.hand-large .arena-center {
+  gap: clamp(4px, 1vh, 8px);
+  padding-top: 4px;
+  padding-bottom: 6px;
+}
+
+.arena.hand-expanded .arena-center {
+  gap: 4px;
+  padding-top: 3px;
+  padding-bottom: 4px;
+}
+
+.arena.hand-expanded .slot-label {
+  font-size: 9.5px;
+}
+
+.arena.hand-expanded .table-stage {
+  gap: 10px;
+}
+
+.arena.hand-expanded .connection-ribbon {
+  padding: 4px 12px;
+  font-size: 11.5px;
 }
 
 /* Short Desktop & Laptop Viewports (e.g. 1024x576, 1280x600) — CW-003A Fix
@@ -465,15 +596,12 @@
     gap: clamp(18px, 4vw, 42px);
   }
   .deck-stack {
-    width: clamp(72px, 15vh, 108px);
     gap: 4px;
   }
   .center-card-slot {
-    width: clamp(96px, 20vh, 138px);
     gap: 4px;
   }
   .prev-card-slot {
-    width: clamp(56px, 11.5vh, 82px);
     gap: 4px;
   }
   .slot-label {
@@ -486,14 +614,18 @@
     color: #E8E9F0;
   }
   .arena-hand-dock {
-    padding: 6px 14px max(8px, env(safe-area-inset-bottom));
-    gap: 4px;
+    padding: 0 0 max(8px, env(safe-area-inset-bottom));
+    gap: 0;
+  }
+  .hand-resize-handle {
+    height: 24px;
+  }
+  .hand-controls {
+    padding: 0 14px;
   }
   .hand-strip {
-    padding: 12px 12px 4px;
-  }
-  .hand-card-wrap {
-    width: clamp(72px, 13vh, 96px);
+    padding-left: 14px;
+    padding-right: 14px;
   }
 }
 
@@ -527,42 +659,27 @@
 
   .arena-center {
     padding: 6px 12px;
-    gap: 10px;
+    gap: clamp(4px, 1.2vh, 10px);
   }
 
   .table-stage {
-    gap: 14px;
+    gap: 12px;
+    --stage-card-w: clamp(60px, min(calc((100cqh - 112px) / 1.4), 44cqw), 168px);
   }
 
   .prev-card-slot {
     display: none;
   }
 
-  .deck-stack {
-    width: 90px;
-  }
-
-  .center-card-slot {
-    width: 136px;
-  }
-
   .hand-controls {
     flex-wrap: wrap;
     gap: 8px;
+    padding: 0 12px;
   }
 
   .hand-strip {
-    justify-content: flex-start;
-    padding: 18px 12px 4px;
-  }
-
-  .hand-card-wrap {
-    width: 72px;
-    margin-left: 5px;
-  }
-
-  .hand-strip.is-scrollable .hand-card-wrap {
-    margin-left: -14px;
+    padding-left: 12px;
+    padding-right: 12px;
   }
 
   .hand-card-wrap.is-selected {
@@ -584,15 +701,18 @@
     height: 32px;
     padding: 6px;
   }
-  .deck-stack {
-    width: 76px;
+  .table-stage {
+    --stage-card-w: clamp(54px, min(calc((100cqh - 108px) / 1.4), 46cqw), 150px);
   }
-  .center-card-slot {
-    width: 114px;
+  .hand-controls {
+    padding: 0 10px;
   }
-  .hand-card-wrap {
-    width: 66px;
-    margin-left: 4px;
+  .hand-strip {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .hand-resize-label {
+    right: 10px;
   }
   .connection-ribbon {
     font-size: 11px;
@@ -643,7 +763,6 @@
     gap: 18px;
   }
   .prev-card-slot {
-    width: 48px;
     gap: 2px;
   }
   .prev-card-empty {
@@ -651,12 +770,14 @@
     letter-spacing: 0.02em;
   }
   .center-card-slot {
-    width: 74px;
     gap: 2px;
   }
   .deck-stack {
-    width: 54px;
     gap: 2px;
+  }
+  .table-stage {
+    --stage-card-w: clamp(48px, min(calc((100cqh - 92px) / 1.4), 38cqw), 110px);
+    gap: 18px;
   }
   .slot-label {
     font-size: 9px;
@@ -669,27 +790,33 @@
     line-height: 1.3;
   }
   .arena-hand-dock {
-    padding: 4px 12px max(4px, env(safe-area-inset-bottom));
-    gap: 2px;
+    padding: 0 0 max(4px, env(safe-area-inset-bottom));
+    gap: 0;
+  }
+  .hand-resize-handle {
+    height: 22px;
+  }
+  .hand-resize-label {
+    font-size: 8px;
+    right: 10px;
   }
   .hand-controls {
     font-size: 11px;
+    padding: 0 12px;
   }
   .hand-controls .btn-sm {
     padding: 3px 10px;
     font-size: 10.5px;
   }
-  .hand-card-wrap {
-    width: 54px;
-    margin-left: 6px;
-  }
-  .hand-strip.is-scrollable .hand-card-wrap {
-    margin-left: -10px;
+  .hand-expand-btn {
+    width: 28px;
+    height: 28px;
+    padding: 5px;
   }
   .hand-card-wrap.is-selected {
-    transform: translateY(-8px) scale(1.06);
+    transform: translateY(-8px) scale(1.04);
   }
   .hand-strip {
-    padding: 10px 10px 2px;
+    padding: 12px 10px 2px;
   }
 }

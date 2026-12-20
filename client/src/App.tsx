@@ -60,6 +60,17 @@ export const App: React.FC = () => {
     savePreferences(next);
   }, []);
 
+  const handleHandSizeChange = useCallback(
+    (preset: PlayerPreferences['handPreset'], width: number | null) => {
+      setPrefs((prev) => {
+        const next: PlayerPreferences = { ...prev, handPreset: preset, handWidth: width };
+        savePreferences(next);
+        return next;
+      });
+    },
+    []
+  );
+
   // Load frozen 200-card Master Deck V2 from server
   useEffect(() => {
     fetch('/api/cards')
@@ -109,10 +120,15 @@ export const App: React.FC = () => {
       }
 
       if (snap.phase === 'finished' && prevPhaseRef.current !== 'finished') {
-        cineAudio.victory();
-        cineHaptics.victory();
+        if (snap.winnerId === snap.selfId) {
+          cineAudio.victory();
+          cineHaptics.victory();
+        } else {
+          cineAudio.defeat();
+          cineHaptics.defeat();
+        }
       } else if (snap.phase === 'awaiting_move' && prevPhaseRef.current === 'lobby') {
-        cineAudio.shuffle();
+        cineAudio.matchStart();
         cineHaptics.cardDeal();
       } else if (snap.phase === 'challenge_window' && prevPhaseRef.current !== 'challenge_window') {
         cineAudio.validMovie();
@@ -125,9 +141,10 @@ export const App: React.FC = () => {
       if (latest?.type === 'challenge_resolved' && prevPhaseRef.current === 'challenge_window') {
         const won = latest.actorId === snap.selfId;
         if (won) {
+          cineAudio.challengeWon();
           cineHaptics.challengeResult(true);
         } else if (latest.targetId === snap.selfId || latest.penaltyCount === 1) {
-          cineAudio.invalidMovie();
+          cineAudio.challengeLost();
           cineHaptics.challengeResult(false);
         }
       }
@@ -277,7 +294,8 @@ export const App: React.FC = () => {
         },
         data.snapshot
       );
-      cineAudio.cardDraw();
+      cineAudio.roomJoin();
+      cineHaptics.roomJoin();
       return null;
     } catch {
       return 'Connection failed. Please retry.';
@@ -378,6 +396,9 @@ export const App: React.FC = () => {
             onCompleteReboot={(cardIds) => emitAction('game:completeReboot', { cardIds })}
             onOpenRules={() => setShowRules(true)}
             onOpenSettings={() => setShowSettings(true)}
+            handPreset={prefs.handPreset}
+            handWidth={prefs.handWidth}
+            onHandSizeChange={handleHandSizeChange}
             onLeave={handleLeaveRoom}
             onTimerWarning={() => {
               cineAudio.timerWarning();

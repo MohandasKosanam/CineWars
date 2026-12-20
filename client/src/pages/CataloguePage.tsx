@@ -78,10 +78,16 @@ export const CataloguePage: React.FC<CataloguePageProps> = ({ cards, onBack }) =
         </div>
         <button
           className={`btn btn-sm ${showBack ? 'btn-primary' : 'btn-secondary'}`}
+          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
           onClick={() => setShowBack((v) => !v)}
         >
           <RotateCw size={14} />
-          {showBack ? 'Show Fronts' : 'Preview Universal Back'}
+          {showBack ? 'Show Fronts' : (
+            <>
+              <span className="hide-mobile">Preview Universal </span>
+              {showBack ? '' : 'Back'}
+            </>
+          )}
         </button>
       </header>
 

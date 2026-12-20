@@ -1,18 +1,36 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
   History,
   LogOut,
+  Maximize2,
+  Minimize2,
   RotateCcw,
   RotateCw,
   Settings,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import type { CardDefinition, PublicGameSnapshot, SpecialPower } from '../types';
+import type {
+  CardDefinition,
+  HandSizePreset,
+  PublicGameSnapshot,
+  SpecialPower,
+} from '../types';
+import { cineAudio } from '../lib/audio';
 import { cineHaptics } from '../lib/haptics';
+import {
+  CARD_ASPECT,
+  HAND_PRESET_LABELS,
+  computeHandBounds,
+  handCardAdvance,
+  nearestPreset,
+  presetWidth,
+  resolveHandWidth,
+  type HandBounds,
+} from '../lib/handSize';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { CineCard } from '../components/CineCard';
 import { EventLog } from '../components/EventLog';
@@ -42,6 +60,9 @@ interface GameTablePageProps {
   onCompleteReboot: (cardIds: string[]) => void;
   onOpenRules: () => void;
   onOpenSettings: () => void;
+  handPreset: HandSizePreset;
+  handWidth: number | null;
+  onHandSizeChange: (preset: HandSizePreset, width: number | null) => void;
   onLeave: () => void;
   onTimerWarning: () => void;
 }
@@ -64,6 +85,9 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   onCompleteReboot,
   onOpenRules,
   onOpenSettings,
+  handPreset,
+  handWidth,
+  onHandSizeChange,
   onLeave,
   onTimerWarning,
 }) => {
@@ -77,6 +101,373 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   const [effectBanner, setEffectBanner] = useState<{ title: string; actor: string } | null>(null);
   const lastEffectIdRef = React.useRef<string | null>(null);
   const longPressTimerRef = React.useRef<number | null>(null);
+
+  // CW-004 Adaptive hand sizing & resize handle
+  const arenaRef = useRef<HTMLDivElement>(null);
+  const topbarRef = useRef<HTMLElement>(null);
+  const opponentsRef = useRef<HTMLElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+
+  const [bounds, setBounds] = useState<HandBounds | null>(null);
+  const [handW, setHandW] = useState<number>(96);
+  const handWRef = useRef<number>(96);
+  const [sizeLabel, setSizeLabel] = useState<HandSizePreset>(() =>
+    handPreset === 'custom' ? 'custom' : handPreset
+  );
+  const sizeLabelRef = useRef<HandSizePreset>(sizeLabel);
+  const [stripContentW, setStripContentW] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(200, window.innerWidth - 24) : 340
+  );
+  const stripContentWRef = useRef(stripContentW);
+  stripContentWRef.current = stripContentW;
+  const handCountRef = useRef(snapshot.selfHand.length);
+  handCountRef.current = snapshot.selfHand.length;
+  const [isResizing, setIsResizing] = useState(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startW: number;
+    moved: boolean;
+  } | null>(null);
+  const lastTapRef = useRef<{ time: number; y: number }>({ time: 0, y: 0 });
+  const lastHapticPresetRef = useRef<HandSizePreset | null>(null);
+  const prevPresetRef = useRef<Exclude<HandSizePreset, 'custom'>>('normal');
+  const suppressClickUntilRef = useRef(0);
+
+  // Handle gestures must never activate cards underneath (e.g. double-tap reset moves the handle)
+  useEffect(() => {
+    const swallow = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntilRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('click', swallow, true);
+    return () => document.removeEventListener('click', swallow, true);
+  }, []);
+
+  const applyCardVars = useCallback((w: number) => {
+    const arena = arenaRef.current;
+    if (!arena) return;
+    arena.style.setProperty('--hand-card-w', `${w}px`);
+    const spacing = handCardAdvance(stripContentWRef.current, w, handCountRef.current);
+    arena.style.setProperty('--hand-advance', `${spacing.advance}px`);
+    stripRef.current?.classList.toggle('is-scrollable', spacing.scrollable);
+  }, []);
+
+  const measure = useCallback(() => {
+    const arena = arenaRef.current;
+    if (!arena) return;
+    const vv = window.visualViewport;
+    const vh = vv ? vv.height : window.innerHeight;
+    arena.style.height = `${Math.round(vh)}px`;
+    const cs = getComputedStyle(arena);
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const topbarH = topbarRef.current?.offsetHeight ?? 46;
+    const oppH = opponentsRef.current?.offsetHeight ?? 70;
+    const dockRect = dockRef.current?.getBoundingClientRect();
+    const stripEl = stripRef.current;
+    const stripRect = stripEl?.getBoundingClientRect();
+    const stripCs = stripEl ? getComputedStyle(stripEl) : null;
+    const stripPadY = stripCs
+      ? (parseFloat(stripCs.paddingTop) || 0) + (parseFloat(stripCs.paddingBottom) || 0)
+      : 22;
+    const stripPadX = stripCs
+      ? (parseFloat(stripCs.paddingLeft) || 0) + (parseFloat(stripCs.paddingRight) || 0)
+      : 24;
+    const dockOverhead =
+      (dockRect && stripRect ? Math.max(0, stripRect.top - dockRect.top) : 74) +
+      stripPadY +
+      8;
+    const availableCenterH = Math.max(0, arena.clientHeight - padY - topbarH - oppH);
+    const vw = arena.clientWidth || window.innerWidth;
+    const landscapeShort = vw > vh && vh <= 540;
+    const minCenterH = landscapeShort ? 156 : 224;
+    const next = computeHandBounds({
+      viewportW: vw,
+      availableCenterH,
+      dockOverhead,
+      minCenterH,
+    });
+    setBounds((prev) =>
+      prev &&
+      prev.minW === next.minW &&
+      prev.maxW === next.maxW &&
+      prev.compact === next.compact &&
+      prev.normal === next.normal &&
+      prev.large === next.large &&
+      prev.expanded === next.expanded
+        ? prev
+        : next
+    );
+    const contentW = Math.max(0, (stripEl?.clientWidth ?? 0) - stripPadX);
+    setStripContentW((prev) => (prev === contentW ? prev : contentW));
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(raf);
+  }, [measure]);
+
+  useEffect(() => {
+    let raf = 0;
+    const schedule = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    window.addEventListener('resize', schedule);
+    window.addEventListener('orientationchange', schedule);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', schedule);
+    vv?.addEventListener('scroll', schedule);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(schedule);
+      if (controlsRef.current) ro.observe(controlsRef.current);
+      if (topbarRef.current) ro.observe(topbarRef.current);
+      if (opponentsRef.current) ro.observe(opponentsRef.current);
+      if (arenaRef.current) ro.observe(arenaRef.current);
+    }
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('orientationchange', schedule);
+      vv?.removeEventListener('resize', schedule);
+      vv?.removeEventListener('scroll', schedule);
+      ro?.disconnect();
+    };
+  }, [measure]);
+
+  useEffect(() => {
+    if (!bounds) return;
+    const resolved = resolveHandWidth(handPreset, handWidth, bounds);
+    handWRef.current = resolved.width;
+    setHandW(resolved.width);
+    sizeLabelRef.current = resolved.label;
+    setSizeLabel(resolved.label);
+    applyCardVars(resolved.width);
+  }, [bounds, handPreset, handWidth, applyCardVars]);
+
+  useEffect(() => {
+    applyCardVars(handW);
+  }, [handW, stripContentW, snapshot.selfHand.length, applyCardVars]);
+
+  const commitHandSize = useCallback(
+    (preset: HandSizePreset, width: number | null) => {
+      onHandSizeChange(preset, width);
+    },
+    [onHandSizeChange]
+  );
+
+  const selectPreset = useCallback(
+    (preset: Exclude<HandSizePreset, 'custom'>) => {
+      if (!bounds) return;
+      const w = Math.round(presetWidth(preset, bounds));
+      handWRef.current = w;
+      setHandW(w);
+      applyCardVars(w);
+      handleRef.current?.setAttribute('aria-valuenow', String(w));
+      handleRef.current?.setAttribute('aria-valuetext', `${HAND_PRESET_LABELS[preset]} card size`);
+      sizeLabelRef.current = preset;
+      setSizeLabel(preset);
+      if (preset !== 'expanded') prevPresetRef.current = preset;
+      lastHapticPresetRef.current = preset;
+      cineHaptics.handSizeTick();
+      cineAudio.handResizeTick();
+      commitHandSize(preset, null);
+    },
+    [bounds, applyCardVars, commitHandSize]
+  );
+
+  const toggleExpandedHand = useCallback(() => {
+    if (!bounds) return;
+    if (sizeLabel === 'expanded') {
+      selectPreset(prevPresetRef.current);
+    } else {
+      if (sizeLabel !== 'custom') prevPresetRef.current = sizeLabel;
+      selectPreset('expanded');
+    }
+  }, [bounds, sizeLabel, selectPreset]);
+
+  const onHandlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!bounds) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    suppressClickUntilRef.current = performance.now() + 320;
+    const now = performance.now();
+    const prev = lastTapRef.current;
+    if (now - prev.time < 320 && Math.abs(e.clientY - prev.y) < 16) {
+      lastTapRef.current = { time: 0, y: 0 };
+      e.preventDefault();
+      e.stopPropagation();
+      selectPreset('normal');
+      return;
+    }
+    lastTapRef.current = { time: now, y: e.clientY };
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startW: handWRef.current,
+      moved: false,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore unsupported pointer capture
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    document.documentElement.classList.add('is-hand-resizing');
+    arenaRef.current?.classList.add('is-resizing-hand');
+    setIsResizing(true);
+    lastHapticPresetRef.current = nearestPreset(handWRef.current, bounds, 10);
+  };
+
+  const onHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !bounds) return;
+    e.preventDefault();
+    const dy = drag.startY - e.clientY;
+    if (!drag.moved) {
+      if (Math.abs(dy) < 3) return;
+      drag.moved = true;
+    }
+    const raw = drag.startW + dy / CARD_ASPECT;
+    const w = Math.max(bounds.minW, Math.min(bounds.maxW, Math.round(raw)));
+    if (w === handWRef.current) return;
+    handWRef.current = w;
+    applyCardVars(w);
+    handleRef.current?.setAttribute('aria-valuenow', String(w));
+    const near = nearestPreset(w, bounds, 10);
+    const label: HandSizePreset = near ?? 'custom';
+    if (label !== sizeLabelRef.current) {
+      sizeLabelRef.current = label;
+      setSizeLabel(label);
+      handleRef.current?.setAttribute('aria-valuetext', `${HAND_PRESET_LABELS[label]} card size`);
+    }
+    if (near) {
+      if (near !== lastHapticPresetRef.current) {
+        lastHapticPresetRef.current = near;
+        cineHaptics.handSizeTick();
+      }
+    } else {
+      lastHapticPresetRef.current = null;
+    }
+  };
+
+  const finishHandleDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    cancelled = false
+  ) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    suppressClickUntilRef.current = performance.now() + 320;
+    document.documentElement.classList.remove('is-hand-resizing');
+    arenaRef.current?.classList.remove('is-resizing-hand');
+    setIsResizing(false);
+    if (!bounds) return;
+    if (cancelled || !drag.moved) {
+      const resolved = resolveHandWidth(handPreset, handWidth, bounds);
+      handWRef.current = resolved.width;
+      setHandW(resolved.width);
+      sizeLabelRef.current = resolved.label;
+      setSizeLabel(resolved.label);
+      applyCardVars(resolved.width);
+      return;
+    }
+    const current = handWRef.current;
+    const snapped = nearestPreset(current, bounds, 8);
+    const finalW = snapped ? Math.round(presetWidth(snapped, bounds)) : current;
+    handWRef.current = finalW;
+    setHandW(finalW);
+    applyCardVars(finalW);
+    const label: HandSizePreset = snapped ?? 'custom';
+    sizeLabelRef.current = label;
+    setSizeLabel(label);
+    if (snapped) {
+      if (snapped !== lastHapticPresetRef.current) {
+        lastHapticPresetRef.current = snapped;
+        cineHaptics.handSizeTick();
+      }
+      if (snapped !== 'expanded') prevPresetRef.current = snapped;
+      commitHandSize(snapped, null);
+    } else {
+      commitHandSize('custom', finalW);
+    }
+  };
+
+  const onHandleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!bounds) return;
+    const step = Math.max(6, Math.round((bounds.maxW - bounds.minW) * 0.06));
+    let target: number | null = null;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+      target = handWRef.current + step;
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+      target = handWRef.current - step;
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPreset('compact');
+      return;
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPreset('expanded');
+      return;
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      const order: Array<Exclude<HandSizePreset, 'custom'>> = [
+        'compact',
+        'normal',
+        'large',
+        'expanded',
+      ];
+      const nearest = nearestPreset(handWRef.current, bounds, 999) ?? 'normal';
+      const idx = order.indexOf(nearest);
+      selectPreset(order[(idx + 1) % order.length]);
+      return;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const w = Math.max(bounds.minW, Math.min(bounds.maxW, Math.round(target)));
+    if (w === handWRef.current) return;
+    handWRef.current = w;
+    setHandW(w);
+    applyCardVars(w);
+    const near = nearestPreset(w, bounds, 8);
+    const label: HandSizePreset = near ?? 'custom';
+    sizeLabelRef.current = label;
+    setSizeLabel(label);
+    if (near) {
+      if (near !== lastHapticPresetRef.current) {
+        lastHapticPresetRef.current = near;
+        cineHaptics.handSizeTick();
+      }
+      if (near !== 'expanded') prevPresetRef.current = near;
+    } else {
+      lastHapticPresetRef.current = null;
+    }
+    commitHandSize(near ?? 'custom', near ? null : w);
+  };
 
   const isMyTurn = snapshot.activePlayerId === snapshot.selfId;
   const canPlay = isMyTurn && snapshot.phase === 'awaiting_move';
@@ -109,12 +500,17 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   // Separate auto-dismiss lifecycle so consuming `freshEffect` never cancels the timer
   useEffect(() => {
     if (!activeEffectObj) return;
-    const dur =
-      activeEffectObj.power === 'climax' ||
-      activeEffectObj.power === 'twist' ||
-      activeEffectObj.power === 'interval'
-        ? 1400
-        : 1250;
+    const durMap: Record<SpecialPower, number> = {
+      cut: 1180,
+      interval: 1250,
+      flashback: 1250,
+      crossover: 1300,
+      reboot: 1380,
+      double: 1180,
+      climax: 1250,
+      twist: 1350,
+    };
+    const dur = durMap[activeEffectObj.power] ?? 1250;
     const t = window.setTimeout(() => {
       setActiveEffect(null);
       setActiveEffectObj(null);
@@ -142,7 +538,13 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.closest?.('[data-hand-handle]'))
+      ) {
         return;
       }
       if (e.key === 'Escape') {
@@ -160,6 +562,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   const handleCardTap = (card: CardDefinition) => {
     if (!canPlay) {
       cineHaptics.cardSelect();
+      cineAudio.cardSelect();
       setInspectCard(card);
       return;
     }
@@ -168,6 +571,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
       onPlayCard(card.id);
     } else {
       cineHaptics.cardPickup();
+      cineAudio.cardPickup();
       setSelectedId(card.id);
     }
   };
@@ -203,11 +607,14 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   const latestEvent = snapshot.events[snapshot.events.length - 1];
 
   return (
-    <div className="arena">
+    <div
+      ref={arenaRef}
+      className={`arena ${isResizing ? 'is-resizing-hand' : ''} hand-${sizeLabel}`}
+    >
       <Starfield subtle />
 
       {/* Minimal Top Bar */}
-      <header className="arena-topbar">
+      <header className="arena-topbar" ref={topbarRef}>
         <div className="arena-topbar-left">
           <Wordmark size={18} />
           <span className="arena-pill hide-mobile" title="Room Code">
@@ -244,7 +651,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
       </header>
 
       {/* Dynamic Opponents Row */}
-      <section className="arena-opponents" aria-label="Opponents">
+      <section className="arena-opponents" aria-label="Opponents" ref={opponentsRef}>
         {opponents.map((op) => {
           const opActive = op.id === snapshot.activePlayerId;
           const miniCount = Math.min(op.cardCount, 5);
@@ -253,6 +660,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
           return (
             <div
               key={op.id}
+              data-player-id={op.id}
               className={`opponent-seat ${opActive ? 'is-active' : ''} ${!op.connected ? 'is-disconnected' : ''} ${isSkipped ? 'is-skipped' : ''} ${isClimaxTarget ? 'is-climax-target' : ''}`}
             >
               {isSkipped && <span className="seat-badge-tag">Skipped</span>}
@@ -294,7 +702,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
           {snapshot.doubleTakeRemaining > 0 && (
             <span
               className="arena-pill"
-              style={{ borderColor: 'rgba(230,199,125,0.55)', color: 'var(--star-gold)' }}
+              style={{ borderColor: 'rgba(244,186,131,0.62)', color: '#F4BA83' }}
               title="Two consecutive valid movie connections required"
             >
               2× · {snapshot.doubleTakeRemaining === 2 ? '1/2' : '2/2'}
@@ -310,7 +718,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             />
           </div>
           {snapshot.climaxActiveForNext && (
-            <span className="arena-pill" style={{ borderColor: 'rgba(223,123,123,0.45)', color: 'var(--status-danger)' }}>
+            <span className="arena-pill" style={{ borderColor: 'rgba(246,162,169,0.58)', color: '#F6A2A9' }}>
               Climax ½
             </span>
           )}
@@ -384,7 +792,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
 
         {/* Last Movie Connection / Latest Event Strip (hidden while choreography overlay caption is shown) */}
         <AnimatePresence mode="wait">
-          {!activeEffectObj && effectBanner ? (
+          {activeEffectObj ? null : effectBanner ? (
             <motion.div
               key="fx-banner"
               initial={{ opacity: 0, y: 8 }}
@@ -424,13 +832,51 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
       </main>
 
       {/* Local Player Hand Dock */}
-      <section className="arena-hand-dock" aria-label="Your hand">
-        <div className="hand-controls">
+      <section className="arena-hand-dock" aria-label="Your hand" ref={dockRef}>
+        <div
+          ref={handleRef}
+          className={`hand-resize-handle ${isResizing ? 'is-dragging' : ''}`}
+          role="slider"
+          tabIndex={0}
+          aria-label="Resize hand"
+          aria-orientation="vertical"
+          aria-valuemin={bounds?.minW ?? 0}
+          aria-valuemax={bounds?.maxW ?? 0}
+          aria-valuenow={handW}
+          aria-valuetext={`${HAND_PRESET_LABELS[sizeLabel]} card size`}
+          data-hand-handle="true"
+          onPointerDown={onHandlePointerDown}
+          onPointerMove={onHandlePointerMove}
+          onPointerUp={(e) => finishHandleDrag(e)}
+          onPointerCancel={(e) => finishHandleDrag(e, true)}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          onKeyDown={onHandleKeyDown}
+        >
+          <span className="hand-resize-grip" aria-hidden="true" />
+          <span className="hand-resize-label" aria-hidden="true">
+            {HAND_PRESET_LABELS[sizeLabel]}
+          </span>
+        </div>
+
+        <div className="hand-controls" ref={controlsRef}>
           <div className="hand-status">
             <strong style={{ color: 'var(--text-primary)' }}>Your Hand</strong>
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>
               {snapshot.selfHand.length} card{snapshot.selfHand.length === 1 ? '' : 's'}
             </span>
+            <button
+              type="button"
+              className="btn-icon hand-expand-btn"
+              onClick={toggleExpandedHand}
+              aria-label={sizeLabel === 'expanded' ? 'Reduce hand size' : 'Expand hand for inspection'}
+              aria-pressed={sizeLabel === 'expanded'}
+              title={sizeLabel === 'expanded' ? 'Reduce hand' : 'Expand hand'}
+            >
+              {sizeLabel === 'expanded' ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
           </div>
 
           <div className="hand-actions">
@@ -461,7 +907,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
           </div>
         </div>
 
-        <div className={`hand-strip ${snapshot.selfHand.length > 7 ? 'is-scrollable' : ''}`}>
+        <div className="hand-strip" ref={stripRef}>
           {snapshot.selfHand.map((card, idx) => {
             const isSel = selectedId === card.id;
             return (
@@ -478,6 +924,12 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
                 onTouchEnd={clearLongPress}
                 onTouchMove={clearLongPress}
                 onTouchCancel={clearLongPress}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  cineHaptics.cardSelect();
+                  cineAudio.cardSelect();
+                  setInspectCard(card);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
@@ -496,9 +948,14 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
         </div>
       </section>
 
-      {/* Bespoke Non-Blocking Special-Card Choreography Overlay (CW-003) */}
+      {/* Bespoke Non-Blocking Special-Card Choreography Overlay (CW-005) */}
       {activeEffectObj && (
-        <SpecialCardOverlay effect={activeEffectObj} selfId={snapshot.selfId} />
+        <SpecialCardOverlay
+          effect={activeEffectObj}
+          selfId={snapshot.selfId}
+          players={snapshot.players}
+          activePlayerId={snapshot.activePlayerId}
+        />
       )}
 
       {/* Active Modals */}

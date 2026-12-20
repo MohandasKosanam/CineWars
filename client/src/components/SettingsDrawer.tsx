@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Smartphone, Volume2, VolumeX, X } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { cineAudio } from '../lib/audio';
 import { cineHaptics } from '../lib/haptics';
-import { AVATAR_LIST, type PlayerPreferences } from '../types';
+import { AVATAR_LIST, type HandSizePreset, type PlayerPreferences } from '../types';
+import { HAND_PRESET_LABELS, HAND_PRESET_ORDER } from '../lib/handSize';
 import { AvatarBadge } from './AvatarBadge';
 
 interface SettingsDrawerProps {
@@ -20,6 +22,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 }) => {
   const [isFs, setIsFs] = useState(Boolean(document.fullscreenElement));
   const [draftName, setDraftName] = useState(prefs.name);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const prevFocus = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      prevFocus?.focus?.();
+    };
+  }, [onClose]);
 
   const toggleFullscreen = async () => {
     try {
@@ -55,7 +75,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       >
         <div className="modal-head">
           <h2 id="settings-title">Settings</h2>
-          <button className="btn-icon" onClick={onClose} aria-label="Close settings">
+          <button ref={closeBtnRef} className="btn-icon" onClick={onClose} aria-label="Close settings">
             <X size={16} />
           </button>
         </div>
@@ -173,6 +193,34 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             >
               {prefs.reducedMotion ? 'On' : 'Off'}
             </button>
+          </div>
+
+          <div className="field">
+            <label id="settings-hand-size-label">Hand Size</label>
+            <div className="hand-preset-grid" role="group" aria-labelledby="settings-hand-size-label">
+              {HAND_PRESET_ORDER.map((preset) => {
+                const active = prefs.handPreset === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn btn-sm ${active ? 'btn-primary' : 'btn-secondary'}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      cineHaptics.handSizeTick();
+                      cineAudio.handResizeTick();
+                      onChange({ ...prefs, handPreset: preset as HandSizePreset, handWidth: null });
+                    }}
+                  >
+                    {HAND_PRESET_LABELS[preset]}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {prefs.handPreset === 'custom' ? 'Custom size saved. ' : ''}
+              In a match, drag the handle above your hand. Double-tap it to reset.
+            </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

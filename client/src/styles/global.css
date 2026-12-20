@@ -521,6 +521,19 @@ a {
   }
 }
 
+/* Hand size preset picker in Settings */
+.hand-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.hand-preset-grid .btn {
+  padding: 7px 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
 /* Symmetrical 4x2 Director's Cut picker (2x4 on narrow mobile) */
 .directors-cut-grid {
   display: grid;

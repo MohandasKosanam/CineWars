@@ -194,6 +194,8 @@ export interface PublicGameSnapshot {
   } | null;
 }
 
+export type HandSizePreset = 'compact' | 'normal' | 'large' | 'expanded' | 'custom';
+
 export interface PlayerPreferences {
   name: string;
   avatar: string;
@@ -201,6 +203,8 @@ export interface PlayerPreferences {
   volume: number;
   hapticsEnabled: boolean;
   reducedMotion: boolean;
+  handPreset: HandSizePreset;
+  handWidth: number | null;
 }
 
 export interface ActiveSession {

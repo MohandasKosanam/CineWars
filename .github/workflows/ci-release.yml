@@ -1,0 +1,64 @@
+name: CineWars CI & Coordinated Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm install --include=dev
+          npm --prefix server install --include=dev
+          npm --prefix client install --include=dev
+
+      - name: Typecheck & build server
+        run: npm --prefix server run build
+
+      - name: Run automated server tests
+        run: npm --prefix server exec tsx -- --test src/tests/cw005.test.ts src/tests/cw009Adaptive.test.ts src/tests/engine.test.ts src/tests/handSize.test.ts src/tests/qualification.test.ts src/tests/reliability.test.ts src/tests/security.test.ts src/tests/sessionAttachment.test.ts src/tests/stability.test.ts src/tests/validator.test.ts src/tests/vercelConfig.test.ts src/tests/wakeGate.test.ts src/tests/xclass.test.ts
+
+      - name: Build production frontend (zero Vercel serverless fallback)
+        env:
+          VITE_API_BASE_URL: https://cinewars-api.onrender.com
+        run: npm run build:vercel
+
+      - name: Production dependency security audit
+        run: |
+          npm --prefix server audit --omit=dev
+          npm --prefix client audit --omit=dev
+
+  deploy-and-verify:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Trigger Render backend deploy (if RENDER_DEPLOY_HOOK_URL secret is configured)
+        if: env.RENDER_DEPLOY_HOOK_URL != ''
+        run: |
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+          echo "Triggered Render deploy hook for commit ${{ github.sha }}"
+
+      - name: Verify live Vercel + Render version compatibility
+        run: |
+          node scripts/verify_version_compat.mjs --expected-feature cw009-adaptive --retries 18 --delay-ms 10000

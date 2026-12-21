@@ -125,19 +125,16 @@ export function normalizeXClassSettings(
   // CW-009: Truth or Dare challenges have NO countdown timer.
   const dareCountdownSeconds = 0 as const;
 
-  // CW-009: Hint-key restoration strictly requires unanimous explicit approval from every other participating player.
-  const confirmationPolicy: XClassConfirmationPolicy =
-    raw.confirmationPolicy !== undefined && VALID_POLICIES.has(raw.confirmationPolicy)
-      ? raw.confirmationPolicy
-      : base.confirmationPolicy ?? 'unanimous';
+  // CW-009: Hint-key restoration strictly requires unanimous explicit approval from every other participating player;
+  // skipping never restores hint keys.
+  const confirmationPolicy: XClassConfirmationPolicy = 'unanimous';
 
   const regenerateLimit =
     typeof raw.regenerateLimit === 'number' && Number.isInteger(raw.regenerateLimit)
       ? Math.max(0, Math.min(3, raw.regenerateLimit))
       : base.regenerateLimit;
 
-  const restoreOnSkip =
-    typeof raw.restoreOnSkip === 'boolean' ? raw.restoreOnSkip : base.restoreOnSkip;
+  const restoreOnSkip = false;
 
   return {
     hintKeysPerPlayer,

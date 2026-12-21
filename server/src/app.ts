@@ -11,7 +11,7 @@ import { z } from 'zod';
 import crypto from 'node:crypto';
 import { CONFIG } from './config.js';
 import { MovieDatabase } from './db/movieDb.js';
-import { closePostgresPool, ensureCw009Schema, getPostgresPool } from './db/postgres.js';
+import { closePostgresPool, ensureCw009Schema, getCw009SchemaStatus, getPostgresPool } from './db/postgres.js';
 import { createPresetStore } from './db/presetStore.js';
 import { createRoomStoreFromEnv } from './db/roomStore.js';
 import { XClassDatabase } from './db/xclassDb.js';
@@ -30,6 +30,18 @@ import { logEvent } from './lib/logger.js';
 import { DEFAULT_XCLASS_SETTINGS, type ActionResult, type RoomSettings, type XClassSettings } from './types.js';
 
 const INSTANCE_ID = `cw_${crypto.randomBytes(4).toString('hex')}`;
+const API_VERSION = 'cw009';
+const COMMIT_SHA =
+  process.env.RENDER_GIT_COMMIT?.slice(0, 7) ||
+  process.env.GIT_SHA?.slice(0, 7) ||
+  'local';
+const API_FEATURES = [
+  'cw009-adaptive',
+  'deck-preview',
+  'presets',
+  'shuffle-draw',
+  'unanimous-xclass',
+] as const;
 
 // On Vercel the bundled filesystem is read-only. Copy the SQLite database to a writable
 // temp path so WAL mode, migrations and match history writes work there.
@@ -46,11 +58,15 @@ const movieDb = new MovieDatabase(resolveSqlitePath());
 const xclassDb = new XClassDatabase(CONFIG.xclassSqlitePath);
 const roomStore = createRoomStoreFromEnv();
 const presetStore = createPresetStore(getPostgresPool());
-// Safely apply idempotent CW-009 migration on startup when Neon PostgreSQL is configured
+// Safely apply idempotent CW-009 migration & seed 200 tier rows on startup when Neon PostgreSQL is configured
 if (getPostgresPool()) {
-  void ensureCw009Schema(getPostgresPool()).catch((err) => {
-    logEvent('error', 'cw009_schema_migration_failed', { instanceId: INSTANCE_ID, err: String(err) });
-  });
+  void ensureCw009Schema(getPostgresPool(), { movieDb })
+    .then((status) => {
+      logEvent('info', 'cw009_schema_ready', { instanceId: INSTANCE_ID, status });
+    })
+    .catch((err) => {
+      logEvent('error', 'cw009_schema_migration_failed', { instanceId: INSTANCE_ID, err: String(err) });
+    });
 }
 
 const app = express();
@@ -300,10 +316,14 @@ app.get('/api/health', async (_req, res) => {
   res.json({
     ok: true,
     service: 'CineWars Authoritative Server',
-    version: '2.2.0',
+    version: '2.3.0',
+    apiVersion: API_VERSION,
+    commitSha: COMMIT_SHA,
+    features: API_FEATURES,
     instanceId: INSTANCE_ID,
     singleInstance: CONFIG.singleInstance,
     persistence: roomManager.getPersistenceInfo(),
+    cw009Schema: getPostgresPool() ? getCw009SchemaStatus() : null,
     activeRooms,
     serverTime: Date.now(),
   });
@@ -359,12 +379,17 @@ app.get('/api/ready', async (_req, res) => {
   const ready = movieOk && xclassOk && dbCheck.ok;
   res.status(ready ? 200 : 503).json({
     ok: ready,
+    version: '2.3.0',
+    apiVersion: API_VERSION,
+    commitSha: COMMIT_SHA,
+    features: API_FEATURES,
     instanceId: INSTANCE_ID,
     singleInstance: CONFIG.singleInstance,
     checks: {
       movieDb: movieOk,
       xclassDb: xclassOk,
       roomStore: dbCheck,
+      ...(pool ? { cw009Schema: getCw009SchemaStatus() } : {}),
     },
     serverTime: Date.now(),
   });

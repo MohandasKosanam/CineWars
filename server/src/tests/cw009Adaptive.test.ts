@@ -269,6 +269,8 @@ test('CW-009: XClass removes Truth/Dare timer, enforces unanimous voting, reject
   });
   const [host, p2, p3] = ids;
   assert.equal(room.settings.xclass.dareCountdownSeconds, 0);
+  assert.equal(room.settings.xclass.confirmationPolicy, 'unanimous');
+  assert.equal(room.settings.xclass.restoreOnSkip, false);
 
   // Custom prompt validation & non-host permission check
   const added = room.addCustomXClassPrompt(p2, {

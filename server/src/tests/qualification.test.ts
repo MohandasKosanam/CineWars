@@ -836,6 +836,7 @@ test('CW-003A: Reconnect snapshot preserves stable lastEffect.eventId for client
   const { room, ids, tokens } = createRoomWithPlayers(db, 2);
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
+    (room as unknown as InternalRoom).activePlayerId = ids[0];
     setCenterPreservingPool(room, '009');
     swapCardIntoHand(room, 0, '186', 3);
     assert.equal(room.playCard(ids[0], '186').ok, true);

@@ -92,8 +92,10 @@ test('Challenge penalties match approved rules exactly (valid challenge -> other
     // Inject known valid celebrity pair: center = Prabhas (008), player 0 hand has Rana (128)
     const r = room as unknown as {
       centerCard: CardDefinition;
+      activePlayerId: string;
       players: Array<{ id: string; hand: CardDefinition[] }>;
     };
+    r.activePlayerId = ids[0];
     r.centerCard = deckById.get('008')!;
     r.players[0].hand = [deckById.get('128')!, deckById.get('001')!, deckById.get('002')!];
     const p1Before = r.players[1].hand.length;
@@ -212,8 +214,10 @@ test('Rematch cleanly resets room back to lobby', () => {
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as {
+      activePlayerId: string;
       players: Array<{ id: string; hand: CardDefinition[] }>;
     };
+    r.activePlayerId = ids[0];
     // Empty hand via playing final special card
     r.players[0].hand = [deckById.get('197')!];
     assert.equal(room.playCard(ids[0], '197').ok, true);

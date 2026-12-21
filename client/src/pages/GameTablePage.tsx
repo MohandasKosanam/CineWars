@@ -11,6 +11,7 @@ import {
   RotateCcw,
   RotateCw,
   Settings,
+  Shuffle,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -86,6 +87,9 @@ interface GameTablePageProps {
   onMarkPartyDone: () => void;
   onPartyVote: (vote: 'confirm' | 'dispute') => void;
   onSkipParty: () => void;
+  onDeclineParty?: () => void;
+  onPostponeParty?: () => void;
+  onShuffleDrawPile?: () => void;
   handPreset: HandSizePreset;
   handWidth: number | null;
   onHandSizeChange: (preset: HandSizePreset, width: number | null) => void;
@@ -124,6 +128,9 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   onMarkPartyDone,
   onPartyVote,
   onSkipParty,
+  onDeclineParty,
+  onPostponeParty,
+  onShuffleDrawPile,
   handPreset,
   handWidth,
   onHandSizeChange,
@@ -141,6 +148,66 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
   const [effectBanner, setEffectBanner] = useState<{ title: string; actor: string } | null>(null);
   const lastEffectIdRef = React.useRef<string | null>(null);
   const longPressTimerRef = React.useRef<number | null>(null);
+  // CW-009: Deduplicated shuffle & random first-turn animations (never replay on reconnect hydration!)
+  const seenShuffleIdRef = React.useRef<string | null>(snapshot.shuffleState?.lastShuffleEventId ?? null);
+  const seenFirstTurnIdRef = React.useRef<string | null>(snapshot.shuffleState?.firstTurnEventId ?? null);
+  const seenDeadlockIdRef = React.useRef<string | null>(snapshot.deadlockNotice?.eventId ?? null);
+  const [shuffleAnim, setShuffleAnim] = useState(false);
+  const [firstTurnBanner, setFirstTurnBanner] = useState<string | null>(null);
+  const [deadlockToast, setDeadlockToast] = useState<string | null>(null);
+  const [shuffleCdLeft, setShuffleCdLeft] = useState<number>(0);
+
+  const isHostSelf = Boolean(snapshot.players.find((p) => p.id === snapshot.selfId)?.isHost);
+
+  useEffect(() => {
+    const sh = snapshot.shuffleState;
+    if (!sh || sh.lastShuffleScope !== 'draw_pile' || !sh.lastShuffleAt) {
+      setShuffleCdLeft(0);
+      return;
+    }
+    const tick = () => {
+      const remMs = Math.max(0, sh.cooldownSeconds * 1000 - (Date.now() + serverTimeOffset - (sh.lastShuffleAt ?? 0)));
+      setShuffleCdLeft(Math.ceil(remMs / 1000));
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [snapshot.shuffleState?.lastShuffleAt, snapshot.shuffleState?.lastShuffleScope, snapshot.shuffleState?.cooldownSeconds, serverTimeOffset]);
+
+  useEffect(() => {
+    const evId = snapshot.shuffleState?.lastShuffleEventId ?? null;
+    if (!evId || evId === seenShuffleIdRef.current) return;
+    seenShuffleIdRef.current = evId;
+    if (snapshot.shuffleState?.lastShuffleScope !== 'draw_pile') return;
+    setShuffleAnim(true);
+    cineAudio.deckShuffle();
+    cineHaptics.deckShuffle();
+    const t = window.setTimeout(() => setShuffleAnim(false), 750);
+    return () => window.clearTimeout(t);
+  }, [snapshot.shuffleState?.lastShuffleEventId, snapshot.shuffleState?.lastShuffleScope]);
+
+  useEffect(() => {
+    const ftId = snapshot.shuffleState?.firstTurnEventId ?? null;
+    if (!ftId || ftId === seenFirstTurnIdRef.current) return;
+    seenFirstTurnIdRef.current = ftId;
+    const starter = snapshot.players.find((p) => p.id === snapshot.shuffleState?.firstTurnPlayerId);
+    if (starter) {
+      setFirstTurnBanner(`Random first turn: ${starter.name} (seat ${starter.seatIndex + 1})`);
+      cineAudio.firstTurn();
+      cineHaptics.firstTurn();
+      const t = window.setTimeout(() => setFirstTurnBanner(null), 2600);
+      return () => window.clearTimeout(t);
+    }
+  }, [snapshot.shuffleState?.firstTurnEventId, snapshot.shuffleState?.firstTurnPlayerId, snapshot.players]);
+
+  useEffect(() => {
+    const dl = snapshot.deadlockNotice;
+    if (!dl || dl.eventId === seenDeadlockIdRef.current) return;
+    seenDeadlockIdRef.current = dl.eventId;
+    setDeadlockToast(dl.message);
+    const t = window.setTimeout(() => setDeadlockToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [snapshot.deadlockNotice]);
 
   // CW-004 Adaptive hand sizing & resize handle
   const arenaRef = useRef<HTMLDivElement>(null);
@@ -786,13 +853,39 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
               Climax ½
             </span>
           )}
+          {isHostSelf && onShuffleDrawPile && (
+            <button
+              type="button"
+              className="arena-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                cursor: shuffleCdLeft > 0 || snapshot.deckCount < 2 ? 'not-allowed' : 'pointer',
+                opacity: shuffleCdLeft > 0 || snapshot.deckCount < 2 ? 0.5 : 1,
+                borderColor: 'rgba(231,199,125,0.42)',
+                color: '#E7C77D',
+                background: 'rgba(17,18,22,0.85)',
+              }}
+              disabled={shuffleCdLeft > 0 || snapshot.deckCount < 2}
+              onClick={onShuffleDrawPile}
+              title="Host-only: shuffle remaining draw pile (never changes hands, center, or discard)"
+            >
+              <Shuffle size={11} />
+              {shuffleCdLeft > 0 ? `${shuffleCdLeft}s` : 'Shuffle'}
+            </button>
+          )}
         </div>
 
         {/* Table Cards */}
         <div className="table-stage">
           {/* Draw Deck (Universal Minimalist Card Back) */}
           <div className="deck-stack">
-            <div className="deck-stack-visual">
+            <motion.div
+              className="deck-stack-visual"
+              animate={shuffleAnim ? { x: [0, -6, 6, -4, 4, 0], rotate: [0, -2, 2, -1, 0] } : { x: 0, rotate: 0 }}
+              transition={{ duration: 0.55 }}
+            >
               {snapshot.deckCount > 2 && (
                 <div className="deck-ghost-2">
                   <CineCard back />
@@ -812,7 +905,7 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
               >
                 <CineCard back />
               </button>
-            </div>
+            </motion.div>
             <span className="slot-label">
               Deck <strong>{snapshot.deckCount}</strong>
             </span>
@@ -853,6 +946,25 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
             <span className="slot-label">Previous</span>
           </div>
         </div>
+
+        {/* CW-009: Random first-turn & deadlock recovery notices */}
+        {(firstTurnBanner || deadlockToast) && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              marginTop: 4,
+              padding: '5px 12px',
+              borderRadius: 999,
+              fontSize: 11.5,
+              color: '#E7C77D',
+              border: '1px solid rgba(231,199,125,0.42)',
+              background: 'rgba(17,18,22,0.88)',
+            }}
+          >
+            {deadlockToast ?? firstTurnBanner}
+          </div>
+        )}
 
         {/* Last Movie Connection / Latest Event Strip (hidden while choreography overlay caption is shown) */}
         <AnimatePresence mode="wait">
@@ -1149,6 +1261,8 @@ export const GameTablePage: React.FC<GameTablePageProps> = ({
               onMarkDone={onMarkPartyDone}
               onVote={onPartyVote}
               onSkip={onSkipParty}
+              onDecline={onDeclineParty}
+              onPostpone={onPostponeParty}
             />
           )}
       </AnimatePresence>

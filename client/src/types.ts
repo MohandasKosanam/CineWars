@@ -39,9 +39,22 @@ export type XClassHintType = 'year' | 'genre' | 'masked_title' | 'connection';
 export type XClassChallengeKind = 'truth' | 'dare';
 export type XClassChallengeKindSetting = 'truth' | 'dare' | 'both';
 export type XClassChallengeSource = 'generated' | 'manual' | 'mixed';
+export type XClassChallengeMode = 'random' | 'host_selected' | 'player_selected' | 'mixed';
+export type XClassIntensity = 'light' | 'spicy' | 'all';
 export type XClassTone = 'cinema' | 'funny' | 'raw' | 'deep';
-export type XClassConfirmationPolicy = 'majority' | 'host' | 'self';
+export type XClassConfirmationPolicy = 'unanimous' | 'majority' | 'host' | 'self';
 export type XClassMaxRestores = 0 | 1 | 2 | 3 | 'unlimited';
+
+export interface CustomXClassPrompt {
+  id: string;
+  kind: XClassChallengeKind;
+  category: string;
+  tone: XClassTone;
+  prompt: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: number;
+}
 
 export interface XClassSettings {
   hintKeysPerPlayer: 1 | 3 | 5;
@@ -51,6 +64,9 @@ export interface XClassSettings {
   restoreCooldownTurns: 0 | 1 | 2;
   challengeKind: XClassChallengeKindSetting;
   challengeSource: XClassChallengeSource;
+  challengeMode: XClassChallengeMode;
+  allowPlayerCustomPrompts: boolean;
+  intensityFilter: XClassIntensity;
   tones: XClassTone[];
   categories: string[];
   dareCountdownSeconds: 0 | 15 | 30 | 60;
@@ -67,10 +83,13 @@ export const DEFAULT_XCLASS_SETTINGS: XClassSettings = {
   restoreCooldownTurns: 1,
   challengeKind: 'both',
   challengeSource: 'mixed',
+  challengeMode: 'mixed',
+  allowPlayerCustomPrompts: true,
+  intensityFilter: 'all',
   tones: [],
   categories: [],
-  dareCountdownSeconds: 30,
-  confirmationPolicy: 'majority',
+  dareCountdownSeconds: 0,
+  confirmationPolicy: 'unanimous',
   regenerateLimit: 1,
   restoreOnSkip: false,
 };
@@ -118,9 +137,13 @@ export interface PartyOfferState {
   eligibleVoterIds: string[];
   votes: Record<string, 'confirm' | 'dispute'>;
   deadlineAt: number | null;
-  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | null;
+  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | 'postponed' | 'declined' | null;
   restoredKeys: number;
   postMatch: boolean;
+  requiresUnanimous?: boolean;
+  isCustomPrompt?: boolean;
+  declinedCount?: number;
+  retryOnNextTurn?: boolean;
 }
 
 export interface PartyHistoryEntry {
@@ -129,7 +152,7 @@ export interface PartyHistoryEntry {
   kind: XClassChallengeKind;
   category: string;
   isManual: boolean;
-  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout';
+  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | 'postponed' | 'declined';
   participantId: string;
   settingsRevision: number;
   timestamp: number;
@@ -140,22 +163,67 @@ export interface PublicXClassPlayerState {
   restoresUsed: number;
   cooldownTurnsLeft: number;
   partyChallengeQueued: boolean;
+  postponedChallenge?: boolean;
 }
 
-export type DifficultyPreset = 'easy' | 'balanced' | 'hard' | 'custom';
+export type DifficultyPreset = 'easy' | 'moderate' | 'normal' | 'difficult' | 'custom';
+export type IndustryMode = 'telugu_only' | 'telugu_tamil';
+export type SpecialFrequency = 'off' | 'low' | 'standard' | 'high';
 
-/** Provisional defaults. Difficulty presets only set the turn timer. */
+export interface CustomDeckConfig {
+  categories?: CardCategory[];
+  specialPowers?: SpecialPower[];
+  includeCelebrityIds?: string[];
+  excludeCelebrityIds?: string[];
+  includeSpecialIds?: string[];
+}
+
+export interface DeckPreview {
+  version: string;
+  difficulty: DifficultyPreset;
+  industryMode: IndustryMode;
+  specialFrequency: SpecialFrequency;
+  totalCards: number;
+  celebrityCount: number;
+  specialCount: number;
+  byCategory: Record<CardCategory, number>;
+  byRoster: Record<'Telugu' | 'Tamil', number>;
+  byPower: Partial<Record<SpecialPower, number>>;
+  minRequiredCards: number;
+  verifiedPairs: number;
+  densityPercent: number;
+  minDegree: number;
+  isolatedCount: number;
+  lowConnectivityCardIds: string[];
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface RoomPresetRecord {
+  id: string;
+  ownerKey: string;
+  name: string;
+  description: string;
+  settings: Partial<RoomSettings>;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export const DIFFICULTY_TIMER_SECONDS: Record<Exclude<DifficultyPreset, 'custom'>, number> = {
-  easy: 90,
-  balanced: 45,
-  hard: 30,
+  easy: 60,
+  moderate: 45,
+  normal: 45,
+  difficult: 30,
 };
 
 export const DIFFICULTY_LABELS: Record<DifficultyPreset, string> = {
-  easy: 'Easy (90s)',
-  balanced: 'Balanced (45s)',
-  hard: 'Hard (30s)',
-  custom: 'Custom timer',
+  easy: 'Easy (75)',
+  moderate: 'Moderate (130)',
+  normal: 'Normal (175)',
+  difficult: 'Difficult (200)',
+  custom: 'Custom deck',
 };
 
 export interface RoomSettings {
@@ -163,6 +231,10 @@ export interface RoomSettings {
   startingHandSize: number;
   turnTimerSeconds: number;
   difficulty: DifficultyPreset;
+  industryMode: IndustryMode;
+  specialFrequency: SpecialFrequency;
+  customDeck?: CustomDeckConfig;
+  shuffleCooldownSeconds: number;
   challengeWindowSeconds: number;
   gameMode: 'classic' | 'quick';
   gameLevel: GameLevel;
@@ -289,6 +361,26 @@ export interface PublicGameSnapshot {
   } | null;
   deckCount: number;
   discardCount: number;
+  initialDeckSize?: number;
+  deckLocked?: boolean;
+  shuffleState?: {
+    lastShuffleAt: number | null;
+    lastShuffleEventId: string | null;
+    lastShuffleScope: 'pre_match' | 'redeal' | 'draw_pile' | null;
+    cooldownSeconds: number;
+    cooldownRemainingMs: number;
+    firstTurnEventId: string | null;
+    firstTurnPlayerId: string | null;
+    firstTurnSeatIndex: number | null;
+    preMatchShuffleCount: number;
+  };
+  deadlockNotice?: {
+    eventId: string;
+    message: string;
+    previousCenterName: string;
+    newCenterName: string;
+    timestamp: number;
+  } | null;
   activePlayerId: string | null;
   direction: 1 | -1;
   climaxActiveForNext: boolean;
@@ -338,6 +430,7 @@ export interface PublicGameSnapshot {
     privateHints: PrivateHintResult[];
     activePartyOffer: PartyOfferState | null;
     postMatchPartyOffer: PartyOfferState | null;
+    customPrompts?: CustomXClassPrompt[];
     history: PartyHistoryEntry[];
   } | null;
 }

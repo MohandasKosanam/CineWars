@@ -1,6 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let sharedPool: Pool | null = null;
+let cw009SchemaApplied = false;
 
 export function getPostgresUrlFromEnv(): string {
   return (
@@ -47,10 +52,22 @@ export function getPostgresPool(): Pool | null {
   return sharedPool;
 }
 
+export async function ensureCw009Schema(pool?: Pool | null): Promise<boolean> {
+  const target = pool ?? getPostgresPool();
+  if (!target || cw009SchemaApplied) return cw009SchemaApplied;
+  const migrationPath = path.resolve(__dirname, '../../../database/migrations/006_cw009_adaptive_xclass.sql');
+  if (!fs.existsSync(migrationPath)) return false;
+  const sql = fs.readFileSync(migrationPath, 'utf-8');
+  await target.query(sql);
+  cw009SchemaApplied = true;
+  return true;
+}
+
 export async function closePostgresPool(): Promise<void> {
   if (sharedPool) {
     const p = sharedPool;
     sharedPool = null;
+    cw009SchemaApplied = false;
     await p.end();
   }
 }

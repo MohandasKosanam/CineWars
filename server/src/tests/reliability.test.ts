@@ -109,6 +109,7 @@ test('CW-007 cold restart recovery, cross-instance moves, XClass preservation & 
     const created = await instA.createRoomAsync('Host', 'aperture', {
       maxPlayers: 6,
       startingHandSize: 5,
+      difficulty: 'difficult',
       gameLevel: 'xclass',
       xclass: {
         hintKeysPerPlayer: 1,
@@ -118,10 +119,13 @@ test('CW-007 cold restart recovery, cross-instance moves, XClass preservation & 
         restoreCooldownTurns: 1,
         challengeKind: 'both',
         challengeSource: 'generated',
+        challengeMode: 'random',
+        allowPlayerCustomPrompts: true,
+        intensityFilter: 'all',
         tones: [],
         categories: [],
-        dareCountdownSeconds: 30,
-        confirmationPolicy: 'majority',
+        dareCountdownSeconds: 0,
+        confirmationPolicy: 'unanimous',
         regenerateLimit: 1,
         restoreOnSkip: false,
       },
@@ -156,51 +160,55 @@ test('CW-007 cold restart recovery, cross-instance moves, XClass preservation & 
     const instC = makeInstance();
     const beforeState = (await store.get(code))!;
     assert.equal(totalCards(beforeState), 200);
-    const p0HandBefore = beforeState.players[0].hand.map((c) => c.id);
+    const starterIdx = beforeState.players.findIndex((p) => p.id === beforeState.activePlayerId);
+    const starter = sessions[starterIdx];
+    const nextStarter = sessions[(starterIdx + 1) % sessions.length];
+    const nextNextStarter = sessions[(starterIdx + 2) % sessions.length];
+    const p0HandBefore = beforeState.players[starterIdx].hand.map((c) => c.id);
 
     const act1 = await instC.mutateRoomAsync(code, (r) =>
-      r.runIdempotent('act_draw_once', () => r.drawCardPassTurn(sessions[0].playerId))
+      r.runIdempotent('act_draw_once', () => r.drawCardPassTurn(starter.playerId))
     );
     assert.equal(act1.found && act1.result.ok, true);
     const act1Retry = await instA.mutateRoomAsync(code, (r) =>
-      r.runIdempotent('act_draw_once', () => r.drawCardPassTurn(sessions[0].playerId))
+      r.runIdempotent('act_draw_once', () => r.drawCardPassTurn(starter.playerId))
     );
     assert.equal(act1Retry.found && act1Retry.result.ok && act1Retry.result.replayed, true);
 
     const afterState = (await store.get(code))!;
     assert.equal(totalCards(afterState), 200);
     // Exact 1 card drawn (never 2 despite retry!)
-    assert.equal(afterState.players[0].hand.length, p0HandBefore.length + 1);
-    assert.equal(afterState.activePlayerId, sessions[1].playerId);
+    assert.equal(afterState.players[starterIdx].hand.length, p0HandBefore.length + 1);
+    assert.equal(afterState.activePlayerId, nextStarter.playerId);
 
     // Temp exit & same-device rejoin restores exact seat and hand
-    await instC.mutateRoomAsync(code, (r) => r.tempExitPlayer(sessions[0].playerId));
+    await instC.mutateRoomAsync(code, (r) => r.tempExitPlayer(starter.playerId));
     const midState = (await store.get(code))!;
-    assert.equal(midState.players[0].permanentlyLeft, false);
-    assert.equal(midState.players[0].connected, false);
-    assert.equal(midState.players[0].hand.length, p0HandBefore.length + 1);
+    assert.equal(midState.players[starterIdx].permanentlyLeft, false);
+    assert.equal(midState.players[starterIdx].connected, false);
+    assert.equal(midState.players[starterIdx].hand.length, p0HandBefore.length + 1);
 
-    const sameDeviceRejoin = await instB.rejoinRoomAsync(code, { sessionToken: sessions[0].token });
+    const sameDeviceRejoin = await instB.rejoinRoomAsync(code, { sessionToken: starter.token });
     assert.equal(sameDeviceRejoin.ok, true);
     if (sameDeviceRejoin.ok) {
-      assert.equal(sameDeviceRejoin.playerId, sessions[0].playerId);
+      assert.equal(sameDeviceRejoin.playerId, starter.playerId);
       assert.equal(sameDeviceRejoin.rotated, false);
       assert.equal(sameDeviceRejoin.room.getSnapshotForPlayer(sameDeviceRejoin.playerId).selfHand.length, p0HandBefore.length + 1);
     }
 
     // Cross-device rejoin using name + recoveryCode rotates token cleanly!
     const crossRejoin = await instC.rejoinRoomAsync(code, {
-      playerName: sessions[1].name,
-      recoveryCode: sessions[1].recoveryCode,
+      playerName: nextStarter.name,
+      recoveryCode: nextStarter.recoveryCode,
     });
     assert.equal(crossRejoin.ok, true);
     if (crossRejoin.ok) {
       assert.equal(crossRejoin.rotated, true);
       // Old token MUST be rejected now!
-      const oldDenied = await instA.syncRoomAsync(code, sessions[1].token);
+      const oldDenied = await instA.syncRoomAsync(code, nextStarter.token);
       assert.equal(oldDenied.ok, false);
       if (!oldDenied.ok) assert.equal(oldDenied.code, 'UNAUTHORIZED');
-      sessions[1].token = crossRejoin.sessionToken;
+      nextStarter.token = crossRejoin.sessionToken;
     }
 
     // Unauthorized rejoin attempts (no token, wrong PIN) MUST be rejected!
@@ -211,15 +219,15 @@ test('CW-007 cold restart recovery, cross-instance moves, XClass preservation & 
     assert.equal((await store.get(code))!.players.length, 6);
 
     // Permanent departure frees seat, returns cards, advances active turn cleanly, and blocks rejoin!
-    const permLeave = await instB.mutateRoomAsync(code, (r) => r.removePlayer(sessions[1].playerId));
+    const permLeave = await instB.mutateRoomAsync(code, (r) => r.removePlayer(nextStarter.playerId));
     assert.equal(permLeave.found && permLeave.result.ok, true);
     const afterLeave = (await store.get(code))!;
     assert.equal(afterLeave.players.length, 5);
     assert.equal(totalCards(afterLeave), 200);
-    assert.equal(afterLeave.activePlayerId, sessions[2].playerId);
+    assert.equal(afterLeave.activePlayerId, nextNextStarter.playerId);
     const blocked = await instA.rejoinRoomAsync(code, {
-      playerName: sessions[1].name,
-      recoveryCode: sessions[1].recoveryCode,
+      playerName: nextStarter.name,
+      recoveryCode: nextStarter.recoveryCode,
     });
     assert.equal(blocked.ok, false);
   });
@@ -228,7 +236,7 @@ test('CW-007 cold restart recovery, cross-instance moves, XClass preservation & 
 test('CW-007 durable turn timeout fires EXACTLY ONCE under 6 concurrent instance syncs', async () => {
   await withCluster(async ({ store, makeInstance }) => {
     const instA = makeInstance();
-    const created = await instA.createRoomAsync('Host', 'aperture', { maxPlayers: 2, startingHandSize: 5 });
+    const created = await instA.createRoomAsync('Host', 'aperture', { maxPlayers: 2, startingHandSize: 5, difficulty: 'difficult' });
     assert.equal(created.ok, true);
     if (!created.ok) return;
     const code = created.room.code;
@@ -241,6 +249,8 @@ test('CW-007 durable turn timeout fires EXACTLY ONCE under 6 concurrent instance
     // Expire deadline directly in shared persistent store
     const st = (await store.get(code))!;
     const rev = st.stateRevision;
+    const starterIdx = st.players.findIndex((p) => p.id === st.activePlayerId);
+    const otherId = st.players[starterIdx === 0 ? 1 : 0].id;
     st.deadlineAt = Date.now() - 5000;
     const updated = await store.compareAndSwap(code, rev, st);
     assert.equal(updated.ok, true);
@@ -253,10 +263,10 @@ test('CW-007 durable turn timeout fires EXACTLY ONCE under 6 concurrent instance
 
     const after = (await store.get(code))!;
     assert.equal(totalCards(after), 200);
-    // EXACTLY 1 timeout penalty card applied to Host (hand 5 -> 6), turn passed to Guest!
-    assert.equal(after.players[0].hand.length, 6);
-    assert.equal(after.players[0].stats.timeouts, 1);
-    assert.equal(after.activePlayerId, j.playerId);
+    // EXACTLY 1 timeout penalty card applied to starter (hand 5 -> 6), turn passed to other player!
+    assert.equal(after.players[starterIdx].hand.length, 6);
+    assert.equal(after.players[starterIdx].stats.timeouts, 1);
+    assert.equal(after.activePlayerId, otherId);
   });
 });
 

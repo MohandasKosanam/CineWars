@@ -42,12 +42,14 @@ function makeRoom(
       startingHandSize: 5,
       turnTimerSeconds: 60,
       challengeWindowSeconds: 10,
+      difficulty: 'difficult',
       ...settings,
     },
     movieDb,
     () => {},
     xclassDb
   );
+  room.disableLocalTimers = true;
   const ids: string[] = [];
   for (let i = 0; i < count; i++) {
     const res = room.addPlayer(`Player${i + 1}`, 'aperture', `tok_${i}_${Math.random().toString(36).slice(2)}`, `sock_${i}`, i === 0);
@@ -90,8 +92,10 @@ function forceCenterAndPlayerCard(
     deck: CardDefinition[];
     discardPile: CardDefinition[];
     centerCard: CardDefinition | null;
+    activePlayerId: string | null;
     players: Array<{ id: string; hand: CardDefinition[] }>;
   };
+  r.activePlayerId = playerId;
 
   const removeEverywhere = (cardId: string) => {
     r.deck = r.deck.filter((c) => c.id !== cardId);
@@ -235,10 +239,10 @@ test('CW-006 host authorization and versioned mid-match settings apply prospecti
       assert.equal(room.updateSettings(ids[0], { turnTimerSeconds: 90 }).ok, true);
       assert.equal(room.settings.xclass.hintKeysPerPlayer, 1);
 
-      // Partial xclass patch in lobby preserves existing fields
+      // Partial xclass patch in lobby preserves existing fields; CW-009 removes Truth/Dare countdown timer
       assert.equal(room.updateSettings(ids[0], { xclass: { dareCountdownSeconds: 60 } as XClassSettings }).ok, true);
       assert.equal(room.settings.xclass.hintKeysPerPlayer, 1);
-      assert.equal(room.settings.xclass.dareCountdownSeconds, 60);
+      assert.equal(room.settings.xclass.dareCountdownSeconds, 0);
 
       assert.equal(room.startGame(ids[0]).ok, true);
       const pair = findVerifiedPair(mdb);
@@ -253,13 +257,14 @@ test('CW-006 host authorization and versioned mid-match settings apply prospecti
       assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.self.keysRemaining, 0);
       assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.self.partyChallengeQueued, true);
 
-      // End turn to launch party intermission with frozen rev & settings
+      // End turn to launch party intermission with frozen rev & CW-009 unanimous/no-timer rules
       assert.equal(room.drawCardPassTurn(ids[0]).ok, true);
       const beforeRev = room.getSnapshotForPlayer(ids[0]).xclass!.settingsRevision;
       const offerBefore = room.getSnapshotForPlayer(ids[0]).xclass!.activePartyOffer!;
-      assert.equal(offerBefore.frozenPolicy, 'majority');
+      assert.equal(offerBefore.frozenPolicy, 'unanimous');
       assert.equal(offerBefore.frozenAllowSkipRestore, false);
-      assert.equal(offerBefore.frozenCountdownSeconds, 60);
+      assert.equal(offerBefore.frozenCountdownSeconds, 0);
+      assert.equal(offerBefore.deadlineAt, null);
 
       // Host changes settings mid-intermission
       const upd = room.updateXClassSettings(ids[0], {
@@ -275,9 +280,9 @@ test('CW-006 host authorization and versioned mid-match settings apply prospecti
       // Spent keys were NOT replenished, and active offer terms remain frozen!
       assert.equal(afterSnap.self.keysRemaining, 0);
       assert.equal(afterSnap.activePartyOffer!.settingsRevision, beforeRev);
-      assert.equal(afterSnap.activePartyOffer!.frozenPolicy, 'majority');
+      assert.equal(afterSnap.activePartyOffer!.frozenPolicy, 'unanimous');
       assert.equal(afterSnap.activePartyOffer!.frozenAllowSkipRestore, false);
-      assert.equal(afterSnap.activePartyOffer!.frozenCountdownSeconds, 60);
+      assert.equal(afterSnap.activePartyOffer!.frozenCountdownSeconds, 0);
     } finally {
       room.dispose();
     }
@@ -532,10 +537,10 @@ test('CW-006 confirmation policies, tie/timeout/skip guards, restore caps, coold
       assert.equal(room.castPartyVote(ids[1], 'dispute').ok, true);
       // Still waiting for Player 2
       assert.equal(room.phase, 'party_intermission');
+      // CW-009 Unanimous approval: single reject immediately denies restoration & queues retry challenge
       assert.equal(room.castPartyVote(ids[2], 'dispute').ok, true);
-      // Tie resolved inconclusive, zero restore!
       assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.self.keysRemaining, 0);
-      assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.history.at(-1)?.result, 'inconclusive');
+      assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.history.at(-1)?.result, 'disputed');
 
       // Player 1 spends last key -> Done -> tries to Skip during confirming with restoreOnSkip=true -> MUST NOT restore!
       forceCenterAndPlayerCard(room, ids[1], pair.a, pair.b);
@@ -636,6 +641,8 @@ test('CW-006 confirmation policies, tie/timeout/skip guards, restore caps, coold
       assert.equal(r2.requestHint(ids2[1], { requestId: 'r4', hintType: 'masked_title', cardId: pair.b, centerCardId: pair.a }).ok, true);
       assert.equal(r2.drawCardPassTurn(ids2[1]).ok, true);
       assert.equal(r2.markPartyDone(ids2[1]).ok, true);
+      // CW-009: self-approval is forbidden; unanimous approval from Player 0 restores keys!
+      assert.equal(r2.castPartyVote(ids2[0], 'confirm').ok, true);
       assert.equal(r2.getSnapshotForPlayer(ids2[1]).xclass!.self.keysRemaining, 1);
       assert.equal(r2.getSnapshotForPlayer(ids2[1]).xclass!.self.restoresUsed, 2);
 
@@ -645,6 +652,7 @@ test('CW-006 confirmation policies, tie/timeout/skip guards, restore caps, coold
       assert.equal(r2.requestHint(ids2[1], { requestId: 'r5', hintType: 'connection', centerCardId: pair.a }).ok, true);
       assert.equal(r2.drawCardPassTurn(ids2[1]).ok, true);
       assert.equal(r2.markPartyDone(ids2[1]).ok, true);
+      assert.equal(r2.castPartyVote(ids2[0], 'confirm').ok, true);
       assert.equal(r2.getSnapshotForPlayer(ids2[1]).xclass!.self.keysRemaining, 0);
       assert.equal(r2.getSnapshotForPlayer(ids2[1]).xclass!.self.restoresUsed, 2);
     } finally {
@@ -691,6 +699,7 @@ test('CW-006 victory stays authoritative with postMatchPartyOffer (celebrity + s
       r.centerCard = center;
 
       // Spend last key, then win with last celebrity card
+      r.activePlayerId = ids[0];
       assert.equal(room.requestHint(ids[0], { requestId: 'w1', hintType: 'year', cardId: pair.b, centerCardId: pair.a }).ok, true);
       assert.equal(room.playCard(ids[0], pair.b).ok, true);
       assert.equal(room.submitMovie(ids[0], pair.title, pair.year).ok, true);
@@ -703,8 +712,9 @@ test('CW-006 victory stays authoritative with postMatchPartyOffer (celebrity + s
       const firstPromptId = snap.xclass!.postMatchPartyOffer!.challengeId!;
       assert.ok(firstPromptId);
 
-      // Resolving bonus post-match offer never changes winner
+      // Resolving bonus post-match offer via unanimous approval never changes winner
       assert.equal(room.markPartyDone(ids[0]).ok, true);
+      assert.equal(room.castPartyVote(ids[1], 'confirm').ok, true);
       assert.equal(room.getSnapshotForPlayer(ids[0]).winnerId, ids[0]);
       assert.equal(room.getSnapshotForPlayer(ids[0]).xclass!.postMatchPartyOffer, null);
 
@@ -719,6 +729,7 @@ test('CW-006 victory stays authoritative with postMatchPartyOffer (celebrity + s
       assert.equal(rematchSnap.xclass!.history.length, 0);
 
       // Special-card win also queues postMatchPartyOffer while preserving authoritative winner
+      r.activePlayerId = ids[0];
       const special = deck.find((c) => c.type === 'special' && c.power === 'twist')!;
       r.deck.push(...r.players[0].hand);
       r.players[0].hand = [special];
@@ -775,9 +786,8 @@ test('CW-006 XClass operates cleanly across 2, 3, 4, 5, and 6 players with 200-c
         assert.equal(room.phase, 'party_intermission');
         assert.equal(room.markPartyDone(ids[0]).ok, true);
 
-        // Strict majority confirm across all connected other players
-        const needed = Math.floor((count - 1) / 2) + 1;
-        for (let i = 1; i <= needed; i++) {
+        // CW-009: Unanimous explicit approval across ALL other participating players restores keys
+        for (let i = 1; i < count; i++) {
           assert.equal(room.castPartyVote(ids[i], 'confirm').ok, true);
         }
         assert.equal(room.phase, 'awaiting_move');

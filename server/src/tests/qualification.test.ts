@@ -36,10 +36,11 @@ function createTempDb(): { db: MovieDatabase; cleanup: () => void; dbPath: strin
 function createRoomWithPlayers(db: MovieDatabase, count = 3, settings = {}) {
   const room = new GameRoom(
     '482731',
-    { turnTimerSeconds: 45, startingHandSize: 7, maxPlayers: Math.max(count, 2), ...settings },
+    { turnTimerSeconds: 45, startingHandSize: 7, maxPlayers: Math.max(count, 2), difficulty: 'difficult', ...settings },
     db,
     () => {}
   );
+  room.disableLocalTimers = true;
   const ids: string[] = [];
   const tokens: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -216,6 +217,7 @@ test('Special cards preserve exact 200-card conservation without leaks or duplic
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
 
     // Flashback blocked when no previous center card exists (does NOT consume card)
     r.previousCenterCard = null;
@@ -283,6 +285,7 @@ test('Crossover handles exhausted other-roster deck by pulling from discard or k
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
     setCenterPreservingPool(room, '009'); // Telugu
     swapCardIntoHand(room, 0, '186', 3);
 
@@ -306,6 +309,7 @@ test('Reboot with insufficient deck never deletes cards or triggers false instan
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
     // Fill P0 hand with Reboot (189) + 3 explicit celebrity cards
     r.deck.push(...r.players[0].hand);
     r.players[0].hand = [];
@@ -351,6 +355,7 @@ test('Special card combinations: Plot Twist + Interval, Climax + Double Take, Do
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
 
     // P0 plays Plot Twist -> reverses CW (1) to CCW (-1), turn goes P0 -> P3
     swapCardIntoHand(room, 0, '197', 3);
@@ -420,6 +425,7 @@ test('Exact challenge penalties across 2 and 6 players, simultaneous rejection, 
     const { room, ids } = createRoomWithPlayers(db, 6);
     const r = room as unknown as InternalRoom;
     assert.equal(room.startGame(ids[0]).ok, true);
+    r.activePlayerId = ids[0];
     setCenterPreservingPool(room, '008');
     swapCardIntoHand(room, 0, '128', 3);
     const beforeCounts = r.players.map((p) => p.hand.length);
@@ -444,6 +450,7 @@ test('Exact challenge penalties across 2 and 6 players, simultaneous rejection, 
     const { room: r2, ids: ids2 } = createRoomWithPlayers(db, 2);
     const ri = r2 as unknown as InternalRoom;
     assert.equal(r2.startGame(ids2[0]).ok, true);
+    ri.activePlayerId = ids2[0];
     setCenterPreservingPool(r2, '008');
     swapCardIntoHand(r2, 0, '128', 2);
     // Empty both deck and discard into P1 hand
@@ -468,6 +475,7 @@ test('Manual verification: tie resolves inconclusive (no penalty), disconnect re
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
     const card = r.players[0].hand.find((c) => c.type === 'celebrity')!;
     const p0Before = r.players[0].hand.length;
     assert.equal(room.playCard(ids[0], card.id).ok, true);
@@ -511,6 +519,7 @@ test('Hidden-card privacy: awaiting_movie & awaiting_title_confirm leak nothing 
   const { room, ids } = createRoomWithPlayers(db, 3);
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
+    (room as unknown as InternalRoom).activePlayerId = ids[0];
     setCenterPreservingPool(room, '013'); // Vijay Deverakonda
     swapCardIntoHand(room, 0, '109', 3); // Sandeep Reddy Vanga
 
@@ -546,6 +555,7 @@ test('Turn timeout, active player leave seat order, host reassignment, and unaut
     assert.equal(room.updateSettings(ids[1], { turnTimerSeconds: 30 }).ok, false);
     assert.equal(room.startGame(ids[1]).ok, false);
     assert.equal(room.startGame(ids[0]).ok, true);
+    (room as unknown as InternalRoom).activePlayerId = ids[0];
 
     // Late join rejected
     assert.equal(room.addPlayer('Late', 'nova', 'late_tok', null, false).ok, false);
@@ -723,6 +733,7 @@ test('CW-003: All 8 special cards emit authoritative choreography metadata with 
   try {
     assert.equal(room.startGame(ids[0]).ok, true);
     const r = room as unknown as InternalRoom;
+    r.activePlayerId = ids[0];
 
     // 1. Crossover (186) -> fromRoster/toRoster + previous/new center
     setCenterPreservingPool(room, '009'); // Telugu

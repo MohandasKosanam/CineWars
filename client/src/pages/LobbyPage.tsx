@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { Check, Copy, Link2, LogOut, Play, Settings, Sparkles } from 'lucide-react';
+import { Check, Copy, Layers, Link2, LogOut, Play, RotateCcw, Settings, Shuffle, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
 import {
   DIFFICULTY_LABELS,
-  DIFFICULTY_TIMER_SECONDS,
   type ConnectionState,
   type DifficultyPreset,
   type PublicGameSnapshot,
@@ -11,6 +10,7 @@ import {
 } from '../types';
 import { AvatarBadge } from '../components/AvatarBadge';
 import { ConnectionStatusPill, formatPresenceLabel, presenceColor } from '../components/ConnectionBanner';
+import { DeckConfigModal } from '../components/DeckConfigModal';
 import { Starfield } from '../components/Starfield';
 import { Wordmark } from '../components/Wordmark';
 
@@ -24,6 +24,9 @@ interface LobbyPageProps {
   onToggleReady: () => void;
   onStartGame: () => void;
   onUpdateSettings: (settings: Partial<RoomSettings>) => void;
+  onResetSettings?: () => void;
+  onShuffleDeck?: () => void;
+  onShuffleRedeal?: () => void;
   onOpenXClassSettings: () => void;
   onOpenSettings: () => void;
   onLeave: () => void;
@@ -40,6 +43,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   onToggleReady,
   onStartGame,
   onUpdateSettings,
+  onResetSettings,
+  onShuffleDeck,
+  onShuffleRedeal,
   onOpenXClassSettings,
   onOpenSettings,
   onLeave,
@@ -47,6 +53,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showDeckConfig, setShowDeckConfig] = useState(false);
 
   const self = snapshot.players.find((p) => p.id === snapshot.selfId);
   const isHost = Boolean(self?.isHost);
@@ -274,24 +281,58 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         {/* Match Settings */}
         <section className="lobby-settings-grid">
           <div className="field">
-            <label htmlFor="lobby-difficulty">Difficulty</label>
+            <label htmlFor="lobby-difficulty">Deck Difficulty</label>
             <select
               id="lobby-difficulty"
               className="select"
               disabled={!isHost}
-              value={snapshot.settings.difficulty ?? 'balanced'}
+              value={snapshot.settings.difficulty ?? 'normal'}
               onChange={(e) => {
                 const next = e.target.value as DifficultyPreset;
                 onUpdateSettings(
                   next === 'custom'
                     ? { difficulty: 'custom' }
-                    : { difficulty: next, turnTimerSeconds: DIFFICULTY_TIMER_SECONDS[next] }
+                    : { difficulty: next, customDeck: undefined }
                 );
               }}
             >
-              {(['easy', 'balanced', 'hard', 'custom'] as DifficultyPreset[]).map((d) => (
+              {(['easy', 'moderate', 'normal', 'difficult', 'custom'] as DifficultyPreset[]).map((d) => (
                 <option key={d} value={d}>{DIFFICULTY_LABELS[d]}</option>
               ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="lobby-industry">Industry Pool</label>
+            <select
+              id="lobby-industry"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.industryMode ?? 'telugu_tamil'}
+              onChange={(e) =>
+                onUpdateSettings({ industryMode: e.target.value as 'telugu_only' | 'telugu_tamil' })
+              }
+            >
+              <option value="telugu_tamil">Telugu + Tamil</option>
+              <option value="telugu_only">Telugu Only</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="lobby-specials">Special Cards</label>
+            <select
+              id="lobby-specials"
+              className="select"
+              disabled={!isHost}
+              value={snapshot.settings.specialFrequency ?? 'standard'}
+              onChange={(e) =>
+                onUpdateSettings({
+                  specialFrequency: e.target.value as 'off' | 'low' | 'standard' | 'high',
+                })
+              }
+            >
+              <option value="off">Off</option>
+              <option value="low">Low</option>
+              <option value="standard">Standard</option>
+              <option value="high">High</option>
             </select>
           </div>
           <div className="field">
@@ -337,19 +378,6 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="lobby-mode">Pace</label>
-            <select
-              id="lobby-mode"
-              className="select"
-              disabled={!isHost}
-              value={snapshot.settings.gameMode}
-              onChange={(e) => onUpdateSettings({ gameMode: e.target.value as 'classic' | 'quick' })}
-            >
-              <option value="classic">Standard</option>
-              <option value="quick">Quick</option>
-            </select>
-          </div>
-          <div className="field">
             <label htmlFor="lobby-level">Game Level</label>
             <select
               id="lobby-level"
@@ -362,6 +390,13 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <option value="xclass">XClass (Hints + Party)</option>
             </select>
           </div>
+          <div className="field" style={{ justifyContent: 'flex-end' }}>
+            <label>Deck & Presets</label>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowDeckConfig(true)}>
+              <Layers size={14} color="#E7C77D" />
+              {isHost ? 'Customize & Preview' : 'View Deck Preview'}
+            </button>
+          </div>
           {snapshot.settings.gameLevel === 'xclass' && (
             <div className="field" style={{ justifyContent: 'flex-end' }}>
               <label>XClass Controls</label>
@@ -369,6 +404,34 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 <Sparkles size={14} color="#E7C77D" />
                 {isHost ? 'Configure XClass' : 'View XClass Rules'}
               </button>
+            </div>
+          )}
+        </section>
+
+        {/* Host-only pre-match shuffle controls & random first-turn note */}
+        <section style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '12px 14px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--bg-secondary)' }}>
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+            First turn & opening center celebrity are chosen randomly by the server.
+            {(snapshot.shuffleState?.preMatchShuffleCount ?? 0) > 0 && (
+              <span style={{ color: '#E7C77D', marginLeft: 8 }}>
+                Shuffled {snapshot.shuffleState?.preMatchShuffleCount}×
+              </span>
+            )}
+          </div>
+          {isHost && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onShuffleDeck && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={onShuffleDeck}>
+                  <Shuffle size={13} />
+                  Shuffle Deck
+                </button>
+              )}
+              {onShuffleRedeal && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onShuffleRedeal}>
+                  <RotateCcw size={13} />
+                  Shuffle &amp; Redeal
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -403,6 +466,17 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </button>
           )}
         </div>
+        {showDeckConfig && (
+          <DeckConfigModal
+            settings={snapshot.settings}
+            playerCount={snapshot.players.length}
+            isHost={isHost}
+            locked={Boolean(snapshot.deckLocked)}
+            onApply={onUpdateSettings}
+            onResetDefaults={() => onResetSettings?.()}
+            onClose={() => setShowDeckConfig(false)}
+          />
+        )}
       </main>
     </div>
   );

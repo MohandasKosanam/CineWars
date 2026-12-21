@@ -11,10 +11,18 @@ import { z } from 'zod';
 import crypto from 'node:crypto';
 import { CONFIG } from './config.js';
 import { MovieDatabase } from './db/movieDb.js';
-import { closePostgresPool, getPostgresPool } from './db/postgres.js';
+import { closePostgresPool, ensureCw009Schema, getPostgresPool } from './db/postgres.js';
+import { createPresetStore } from './db/presetStore.js';
 import { createRoomStoreFromEnv } from './db/roomStore.js';
 import { XClassDatabase } from './db/xclassDb.js';
 import { getDeckStats, getDeckWithOverrides, savePortraitOverride } from './game/deck.js';
+import {
+  ALL_CELEBRITY_CATEGORIES,
+  ALL_SPECIAL_POWERS,
+  computeDeckPreview,
+  DECK_TIER_VERSION,
+  DIFFICULTY_TARGET_COUNTS,
+} from './game/difficultyTiers.js';
 import type { GameRoom } from './game/gameEngine.js';
 import { RoomManager } from './game/roomManager.js';
 import { sanitizeRoomCode } from './game/sanitizer.js';
@@ -37,6 +45,13 @@ function resolveSqlitePath(): string {
 const movieDb = new MovieDatabase(resolveSqlitePath());
 const xclassDb = new XClassDatabase(CONFIG.xclassSqlitePath);
 const roomStore = createRoomStoreFromEnv();
+const presetStore = createPresetStore(getPostgresPool());
+// Safely apply idempotent CW-009 migration on startup when Neon PostgreSQL is configured
+if (getPostgresPool()) {
+  void ensureCw009Schema(getPostgresPool()).catch((err) => {
+    logEvent('error', 'cw009_schema_migration_failed', { instanceId: INSTANCE_ID, err: String(err) });
+  });
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -217,6 +232,16 @@ function extractSessionToken(req: express.Request): string | null {
 }
 
 // Validation schemas
+const CustomDeckSchema = z
+  .object({
+    categories: z.array(z.enum(['actor', 'heroine', 'director', 'music', 'comedian', 'support'])).max(6).optional(),
+    specialPowers: z.array(z.enum(['cut', 'interval', 'flashback', 'crossover', 'reboot', 'double', 'climax', 'twist'])).max(8).optional(),
+    includeCelebrityIds: z.array(z.string().regex(/^\d{3}$/)).max(175).optional(),
+    excludeCelebrityIds: z.array(z.string().regex(/^\d{3}$/)).max(175).optional(),
+    includeSpecialIds: z.array(z.string().regex(/^\d{3}$/)).max(25).optional(),
+  })
+  .optional();
+
 const XClassSettingsSchema = z
   .object({
     hintKeysPerPlayer: z.union([z.literal(1), z.literal(3), z.literal(5)]).optional(),
@@ -226,10 +251,13 @@ const XClassSettingsSchema = z
     restoreCooldownTurns: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
     challengeKind: z.enum(['truth', 'dare', 'both']).optional(),
     challengeSource: z.enum(['generated', 'manual', 'mixed']).optional(),
+    challengeMode: z.enum(['random', 'host_selected', 'player_selected', 'mixed']).optional(),
+    allowPlayerCustomPrompts: z.boolean().optional(),
+    intensityFilter: z.enum(['light', 'spicy', 'all']).optional(),
     tones: z.array(z.enum(['cinema', 'funny', 'raw', 'deep'])).max(4).optional(),
     categories: z.array(z.string().max(32)).max(16).optional(),
     dareCountdownSeconds: z.union([z.literal(0), z.literal(15), z.literal(30), z.literal(60)]).optional(),
-    confirmationPolicy: z.enum(['majority', 'host', 'self']).optional(),
+    confirmationPolicy: z.enum(['unanimous', 'majority', 'host', 'self']).optional(),
     regenerateLimit: z.number().int().min(0).max(3).optional(),
     restoreOnSkip: z.boolean().optional(),
   })
@@ -240,7 +268,11 @@ const RoomSettingsSchema = z
     maxPlayers: z.number().int().min(2).max(6).optional(),
     startingHandSize: z.union([z.literal(5), z.literal(7), z.literal(10)]).optional(),
     turnTimerSeconds: z.union([z.literal(30), z.literal(45), z.literal(60), z.literal(90)]).optional(),
-    difficulty: z.enum(['easy', 'balanced', 'hard', 'custom']).optional(),
+    difficulty: z.enum(['easy', 'moderate', 'normal', 'difficult', 'custom', 'balanced', 'hard']).optional(),
+    industryMode: z.enum(['telugu_only', 'telugu_tamil']).optional(),
+    specialFrequency: z.enum(['off', 'low', 'standard', 'high']).optional(),
+    customDeck: CustomDeckSchema,
+    shuffleCooldownSeconds: z.number().int().min(5).max(180).optional(),
     challengeWindowSeconds: z.union([z.literal(10), z.literal(15), z.literal(20)]).optional(),
     gameMode: z.enum(['classic', 'quick']).optional(),
     gameLevel: z.enum(['classic', 'xclass']).optional(),
@@ -357,6 +389,103 @@ app.get('/api/xclass/meta', (_req, res) => {
     categories: xclassDb.getCategories(),
     defaults: DEFAULT_XCLASS_SETTINGS,
   });
+});
+
+// CW-009: Adaptive difficulty metadata & live deck composition preview
+app.get('/api/deck/tiers', (_req, res) => {
+  res.json({
+    ok: true,
+    version: DECK_TIER_VERSION,
+    targets: DIFFICULTY_TARGET_COUNTS,
+    categories: ALL_CELEBRITY_CATEGORIES,
+    powers: ALL_SPECIAL_POWERS,
+  });
+});
+
+app.post('/api/deck/preview', (req, res) => {
+  const parsed = RoomSettingsSchema.safeParse(req.body?.settings ?? req.body);
+  if (!parsed.success) {
+    res.status(400).json({ ok: false, error: 'Invalid deck preview parameters.' });
+    return;
+  }
+  const s = parsed.data ?? {};
+  const playerCount =
+    typeof req.body?.playerCount === 'number' && req.body.playerCount >= 2 && req.body.playerCount <= 6
+      ? Math.floor(req.body.playerCount)
+      : undefined;
+  const preview = computeDeckPreview(
+    {
+      difficulty: (s.difficulty ?? 'normal') as RoomSettings['difficulty'],
+      industryMode: s.industryMode ?? 'telugu_tamil',
+      specialFrequency: s.specialFrequency ?? 'standard',
+      customDeck: s.customDeck,
+      maxPlayers: s.maxPlayers ?? 6,
+      startingHandSize: s.startingHandSize ?? 7,
+      gameMode: s.gameMode ?? 'classic',
+    },
+    movieDb,
+    { playerCount }
+  );
+  res.json({ ok: true, preview });
+});
+
+// CW-009: Persistent Room Presets (scoped by client-supplied ownerKey header/query)
+function getPresetOwnerKey(req: express.Request): string {
+  const hdr = req.headers['x-preset-owner'];
+  if (typeof hdr === 'string' && hdr.trim().length >= 8) return hdr.trim().slice(0, 64);
+  const q = req.query?.ownerKey;
+  if (typeof q === 'string' && q.trim().length >= 8) return q.trim().slice(0, 64);
+  return 'default';
+}
+
+const SavePresetSchema = z.object({
+  id: z.string().max(48).optional(),
+  name: z.string().min(1).max(60),
+  description: z.string().max(140).optional(),
+  isDefault: z.boolean().optional(),
+  settings: RoomSettingsSchema,
+});
+
+app.get('/api/presets', async (req, res) => {
+  try {
+    const presets = await presetStore.list(getPresetOwnerKey(req));
+    res.json({ ok: true, presets });
+  } catch {
+    res.status(503).json({ ok: false, error: 'Unable to load presets right now.' });
+  }
+});
+
+app.post('/api/presets', async (req, res) => {
+  try {
+    const parsed = SavePresetSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Invalid preset details.' });
+      return;
+    }
+    const preset = await presetStore.save(getPresetOwnerKey(req), {
+      id: parsed.data.id,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      isDefault: parsed.data.isDefault,
+      settings: (parsed.data.settings ?? {}) as Partial<RoomSettings>,
+    });
+    res.status(200).json({ ok: true, preset });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to save preset.' });
+  }
+});
+
+app.delete('/api/presets/:id', async (req, res) => {
+  try {
+    const removed = await presetStore.remove(getPresetOwnerKey(req), String(req.params.id ?? ''));
+    if (!removed) {
+      res.status(404).json({ ok: false, error: 'Preset not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch {
+    res.status(503).json({ ok: false, error: 'Unable to delete preset right now.' });
+  }
 });
 
 app.get('/api/cards', (_req, res) => {
@@ -735,8 +864,16 @@ function executeGameAction(
       if (!parsed.success) return { ok: false, error: 'Invalid room settings.' };
       return room.updateSettings(playerId, (parsed.data ?? {}) as Partial<RoomSettings>);
     }
+    case 'lobby:resetSettings':
+      return room.resetSettingsToDefaults(playerId);
+    case 'lobby:shuffleDeck':
+      return room.runIdempotent(actionId, () => room.shufflePreMatch(playerId));
+    case 'lobby:shuffleRedeal':
+      return room.runIdempotent(actionId, () => room.shuffleRedealPreMatch(playerId));
     case 'lobby:startGame':
       return room.runIdempotent(actionId, () => room.startGame(playerId));
+    case 'game:shuffleDrawPile':
+      return room.runIdempotent(actionId, () => room.shuffleDrawPile(playerId));
     case 'room:tempExit':
       trackLocalSocket(room.code, playerId, null);
       return room.tempExitPlayer(playerId);
@@ -808,6 +945,22 @@ function executeGameAction(
       );
     case 'xclass:skipOffer':
       return room.runIdempotent(actionId, () => room.skipPartyOffer(playerId));
+    case 'xclass:declineOffer':
+      return room.runIdempotent(actionId, () => room.declinePartyOffer(playerId));
+    case 'xclass:postponeOffer':
+      return room.runIdempotent(actionId, () => room.postponePartyOffer(playerId));
+    case 'xclass:addCustomPrompt':
+      return room.runIdempotent(actionId, () =>
+        room.addCustomXClassPrompt(playerId, {
+          kind: payload.kind,
+          category: payload.category,
+          tone: payload.tone,
+          prompt: payload.prompt,
+        })
+      );
+    case 'xclass:removeCustomPrompt':
+      if (typeof payload.promptId !== 'string') return { ok: false, error: 'Invalid prompt ID.' };
+      return room.runIdempotent(actionId, () => room.removeCustomXClassPrompt(playerId, payload.promptId as string));
     default:
       return { ok: false, error: 'Unknown action.' };
   }
@@ -1013,7 +1166,11 @@ io.on('connection', (socket) => {
   bindAction('player:updateProfile');
   bindAction('lobby:toggleReady');
   bindAction('lobby:updateSettings');
+  bindAction('lobby:resetSettings');
+  bindAction('lobby:shuffleDeck');
+  bindAction('lobby:shuffleRedeal');
   bindAction('lobby:startGame');
+  bindAction('game:shuffleDrawPile');
   bindAction('room:tempExit');
   bindAction('room:leave');
   bindAction('game:playCard');
@@ -1035,6 +1192,10 @@ io.on('connection', (socket) => {
   bindAction('xclass:markDone');
   bindAction('xclass:vote');
   bindAction('xclass:skipOffer');
+  bindAction('xclass:declineOffer');
+  bindAction('xclass:postponeOffer');
+  bindAction('xclass:addCustomPrompt');
+  bindAction('xclass:removeCustomPrompt');
 
   socket.on('disconnect', (reason) => {
     socketRateBuckets.delete(socket.id);

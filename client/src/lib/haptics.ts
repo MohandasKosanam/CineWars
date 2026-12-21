@@ -112,6 +112,14 @@ class CineHapticsEngine {
   public defeat(): void {
     this.pulse([32, 36, 18]);
   }
+
+  public deckShuffle(): void {
+    this.pulse([10, 22, 10, 22, 14]);
+  }
+
+  public firstTurn(): void {
+    this.pulse([14, 28, 22]);
+  }
 }
 
 export const cineHaptics = new CineHapticsEngine();

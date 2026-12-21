@@ -49,9 +49,22 @@ export type XClassHintType = 'year' | 'genre' | 'masked_title' | 'connection';
 export type XClassChallengeKind = 'truth' | 'dare';
 export type XClassChallengeKindSetting = 'truth' | 'dare' | 'both';
 export type XClassChallengeSource = 'generated' | 'manual' | 'mixed';
+export type XClassChallengeMode = 'random' | 'host_selected' | 'player_selected' | 'mixed';
+export type XClassIntensity = 'light' | 'spicy' | 'all';
 export type XClassTone = 'cinema' | 'funny' | 'raw' | 'deep';
-export type XClassConfirmationPolicy = 'majority' | 'host' | 'self';
+export type XClassConfirmationPolicy = 'unanimous' | 'majority' | 'host' | 'self';
 export type XClassMaxRestores = 0 | 1 | 2 | 3 | 'unlimited';
+
+export interface CustomXClassPrompt {
+  id: string;
+  kind: XClassChallengeKind;
+  category: string;
+  tone: XClassTone;
+  prompt: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: number;
+}
 
 export interface XClassSettings {
   hintKeysPerPlayer: 1 | 3 | 5;          // Proposed default: 3
@@ -61,12 +74,15 @@ export interface XClassSettings {
   restoreCooldownTurns: 0 | 1 | 2;       // Proposed default: 1 completed own turn
   challengeKind: XClassChallengeKindSetting; // Proposed default: 'both'
   challengeSource: XClassChallengeSource;    // Proposed default: 'mixed'
+  challengeMode: XClassChallengeMode;        // CW-009: random / host_selected / player_selected / mixed
+  allowPlayerCustomPrompts: boolean;         // CW-009: allow non-host players to submit custom prompts
+  intensityFilter: XClassIntensity;          // CW-009: light / spicy / all
   tones: XClassTone[];                   // Empty = all tones (mixed)
   categories: string[];                  // Empty = all categories
-  dareCountdownSeconds: 0 | 15 | 30 | 60; // Proposed default: 30 (0 = Off)
-  confirmationPolicy: XClassConfirmationPolicy; // Proposed default: 'majority'
+  dareCountdownSeconds: 0 | 15 | 30 | 60; // CW-009: Truth/Dare has NO countdown timer (always forced to 0)
+  confirmationPolicy: XClassConfirmationPolicy; // CW-009: hint restoration strictly enforces 'unanimous'
   regenerateLimit: number;               // Proposed default: 1 (0–3)
-  restoreOnSkip: boolean;                // Proposed default: false
+  restoreOnSkip: boolean;                // Default: false
 }
 
 export const DEFAULT_XCLASS_SETTINGS: XClassSettings = {
@@ -77,10 +93,13 @@ export const DEFAULT_XCLASS_SETTINGS: XClassSettings = {
   restoreCooldownTurns: 1,
   challengeKind: 'both',
   challengeSource: 'mixed',
+  challengeMode: 'mixed',
+  allowPlayerCustomPrompts: true,
+  intensityFilter: 'all',
   tones: [],
   categories: [],
-  dareCountdownSeconds: 30,
-  confirmationPolicy: 'majority',
+  dareCountdownSeconds: 0,
+  confirmationPolicy: 'unanimous',
   regenerateLimit: 1,
   restoreOnSkip: false,
 };
@@ -128,9 +147,13 @@ export interface PartyOfferState {
   eligibleVoterIds: string[];
   votes: Record<string, 'confirm' | 'dispute'>;
   deadlineAt: number | null;
-  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | null;
+  resolution: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | 'postponed' | 'declined' | null;
   restoredKeys: number;
   postMatch: boolean;
+  requiresUnanimous?: boolean;
+  isCustomPrompt?: boolean;
+  declinedCount?: number;
+  retryOnNextTurn?: boolean;
 }
 
 export interface PartyHistoryEntry {
@@ -139,7 +162,7 @@ export interface PartyHistoryEntry {
   kind: XClassChallengeKind;
   category: string;
   isManual: boolean;
-  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout';
+  result: 'confirmed' | 'skipped' | 'disputed' | 'inconclusive' | 'timeout' | 'postponed' | 'declined';
   participantId: string;
   settingsRevision: number;
   timestamp: number;
@@ -150,22 +173,71 @@ export interface PublicXClassPlayerState {
   restoresUsed: number;
   cooldownTurnsLeft: number;
   partyChallengeQueued: boolean;
+  postponedChallenge?: boolean;
 }
 
-export type DifficultyPreset = 'easy' | 'balanced' | 'hard' | 'custom';
+export type DifficultyPreset = 'easy' | 'moderate' | 'normal' | 'difficult' | 'custom';
+export type IndustryMode = 'telugu_only' | 'telugu_tamil';
+export type SpecialFrequency = 'off' | 'low' | 'standard' | 'high';
 
-/** Provisional defaults. Difficulty presets only set the turn timer. */
+export interface CustomDeckConfig {
+  categories?: CardCategory[];
+  specialPowers?: SpecialPower[];
+  includeCelebrityIds?: string[];
+  excludeCelebrityIds?: string[];
+  includeSpecialIds?: string[];
+}
+
+export interface DeckPreview {
+  version: string;
+  difficulty: DifficultyPreset;
+  industryMode: IndustryMode;
+  specialFrequency: SpecialFrequency;
+  totalCards: number;
+  celebrityCount: number;
+  specialCount: number;
+  byCategory: Record<CardCategory, number>;
+  byRoster: Record<'Telugu' | 'Tamil', number>;
+  byPower: Partial<Record<SpecialPower, number>>;
+  minRequiredCards: number;
+  verifiedPairs: number;
+  densityPercent: number;
+  minDegree: number;
+  isolatedCount: number;
+  lowConnectivityCardIds: string[];
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface RoomPresetRecord {
+  id: string;
+  ownerKey: string;
+  name: string;
+  description: string;
+  settings: Partial<RoomSettings>;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Legacy timer hints kept for reference; CW-009 makes turn timer independently configurable. */
 export const DIFFICULTY_TIMER_SECONDS: Record<Exclude<DifficultyPreset, 'custom'>, number> = {
-  easy: 90,
-  balanced: 45,
-  hard: 30,
+  easy: 60,
+  moderate: 45,
+  normal: 45,
+  difficult: 30,
 };
 
 export interface RoomSettings {
-  maxPlayers: number;       // 2–6 (default 6, pending founder lock)
-  startingHandSize: number; // 5, 7, or 10 (default 7, pending founder lock)
-  turnTimerSeconds: number; // 30, 45, 60, or 90 (default 45)
-  difficulty: DifficultyPreset; // Host difficulty preset; only sets the turn timer
+  maxPlayers: number;       // 2–6 (default 6)
+  startingHandSize: number; // 5, 7, or 10 (default 7)
+  turnTimerSeconds: number; // 30, 45, 60, or 90 (default 45, independent of deck difficulty)
+  difficulty: DifficultyPreset; // Deck-based tier: easy (75), moderate (130), normal (175), difficult (200), custom
+  industryMode: IndustryMode;   // 'telugu_only' | 'telugu_tamil' (default 'telugu_tamil')
+  specialFrequency: SpecialFrequency; // 'off' | 'low' | 'standard' | 'high' (default 'standard')
+  customDeck?: CustomDeckConfig;
+  shuffleCooldownSeconds: number; // Default 30s for in-match draw-pile shuffle
   challengeWindowSeconds: number; // 10, 15, 20 (default 15)
   gameMode: GameMode;
   gameLevel: GameLevel;     // 'classic' (default) or 'xclass'
@@ -299,12 +371,22 @@ export interface GameEvent {
     | 'double_take_active'
     | 'climax_active'
     | 'deck_reshuffled'
+    | 'deck_shuffled'
+    | 'deck_redeal'
+    | 'first_turn_selected'
+    | 'deadlock_detected'
+    | 'deadlock_recovered'
     | 'match_finished'
     | 'rematch_reset'
     | 'xclass_settings_updated'
     | 'xclass_hint_used'
     | 'xclass_party_started'
     | 'xclass_party_resolved'
+    | 'xclass_prompt_custom'
+    | 'xclass_prompt_postponed'
+    | 'xclass_prompt_declined'
+    | 'xclass_hint_restore_voted'
+    | 'xclass_hint_restore_denied'
     | 'xclass_keys_restored';
   message: string;
   actorId?: string;
@@ -358,6 +440,26 @@ export interface PublicGameSnapshot {
   } | null;
   deckCount: number;
   discardCount: number;
+  initialDeckSize: number;
+  deckLocked: boolean;
+  shuffleState: {
+    lastShuffleAt: number | null;
+    lastShuffleEventId: string | null;
+    lastShuffleScope: 'pre_match' | 'redeal' | 'draw_pile' | null;
+    cooldownSeconds: number;
+    cooldownRemainingMs: number;
+    firstTurnEventId: string | null;
+    firstTurnPlayerId: string | null;
+    firstTurnSeatIndex: number | null;
+    preMatchShuffleCount: number;
+  };
+  deadlockNotice: {
+    eventId: string;
+    message: string;
+    previousCenterName: string;
+    newCenterName: string;
+    timestamp: number;
+  } | null;
   activePlayerId: string | null;
   direction: 1 | -1;
   climaxActiveForNext: boolean;
@@ -408,6 +510,7 @@ export interface PublicGameSnapshot {
     privateHints: PrivateHintResult[];
     activePartyOffer: PartyOfferState | null;
     postMatchPartyOffer: PartyOfferState | null;
+    customPrompts: CustomXClassPrompt[];
     history: PartyHistoryEntry[];
   } | null;
 }
@@ -486,4 +589,16 @@ export interface PersistedRoomState {
   postMatchPartyOffer: PartyOfferState | null;
   pendingNextSkipCount: number;
   pendingPrevPlayerId: string | null;
+  initialDeckSize?: number;
+  lastShuffleAt?: number | null;
+  lastShuffleEventId?: string | null;
+  lastShuffleScope?: 'pre_match' | 'redeal' | 'draw_pile' | null;
+  firstTurnEventId?: string | null;
+  firstTurnPlayerId?: string | null;
+  firstTurnSeatIndex?: number | null;
+  preMatchShuffleCount?: number;
+  deadlockNotice?: PublicGameSnapshot['deadlockNotice'];
+  xclassCustomPrompts?: CustomXClassPrompt[];
+  xclassPostponedOffers?: Array<[string, PartyOfferState]>;
+  xclassRetryQueuedPlayerIds?: string[];
 }

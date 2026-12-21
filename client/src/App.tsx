@@ -1079,6 +1079,17 @@ export const App: React.FC = () => {
             onToggleReady={() => emitAction('lobby:toggleReady', {})}
             onStartGame={() => emitAction('lobby:startGame')}
             onUpdateSettings={(s) => emitAction('lobby:updateSettings', s)}
+            onResetSettings={() => emitAction('lobby:resetSettings')}
+            onShuffleDeck={() => {
+              cineAudio.deckShuffle();
+              cineHaptics.deckShuffle();
+              emitAction('lobby:shuffleDeck');
+            }}
+            onShuffleRedeal={() => {
+              cineAudio.deckShuffle();
+              cineHaptics.deckShuffle();
+              emitAction('lobby:shuffleRedeal');
+            }}
             onOpenXClassSettings={() => setShowXClassSettings(true)}
             onOpenSettings={() => setShowSettings(true)}
             onLeave={() => setShowExitConfirm(true)}
@@ -1133,6 +1144,9 @@ export const App: React.FC = () => {
             onMarkPartyDone={() => emitAction('xclass:markDone')}
             onPartyVote={(vote) => emitAction('xclass:vote', { vote })}
             onSkipParty={() => emitAction('xclass:skipOffer')}
+            onDeclineParty={() => emitAction('xclass:declineOffer')}
+            onPostponeParty={() => emitAction('xclass:postponeOffer')}
+            onShuffleDrawPile={() => emitAction('game:shuffleDrawPile')}
             handPreset={prefs.handPreset}
             handWidth={prefs.handWidth}
             onHandSizeChange={handleHandSizeChange}
@@ -1162,7 +1176,11 @@ export const App: React.FC = () => {
               revision={snapshot.xclass?.settingsRevision ?? 1}
               inMatch={snapshot.phase !== 'lobby'}
               isHost={isHost}
+              selfId={snapshot.selfId}
+              customPrompts={snapshot.xclass?.customPrompts ?? []}
               onSave={(patch: Partial<XClassSettings>) => emitAction('xclass:updateSettings', patch)}
+              onAddCustomPrompt={(payload) => emitAction('xclass:addCustomPrompt', payload)}
+              onRemoveCustomPrompt={(promptId) => emitAction('xclass:removeCustomPrompt', { promptId })}
               onClose={() => setShowXClassSettings(false)}
             />
           )}

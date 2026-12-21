@@ -299,6 +299,20 @@ class CineAudioEngine {
     this.tone(329.63, 0.34, 'sine', 0.08, 293.66, 0.16);
     this.tone(261.63, 0.48, 'triangle', 0.075, 220, 0.32);
   }
+
+  public deckShuffle(): void {
+    for (let i = 0; i < 6; i++) {
+      const pan = -0.38 + i * 0.15;
+      this.noiseBurst(0.032, 1500 + i * 240, 0.11, 2.1, i * 0.048, 'bandpass', undefined, pan);
+    }
+    this.tone(392, 0.12, 'sine', 0.06, 440, 0.28);
+  }
+
+  public firstTurn(): void {
+    this.tone(523.25, 0.12, 'sine', 0.085, undefined, 0);
+    this.tone(659.25, 0.16, 'sine', 0.09, undefined, 0.08);
+    this.tone(783.99, 0.24, 'triangle', 0.075, undefined, 0.16);
+  }
 }
 
 export const cineAudio = new CineAudioEngine();

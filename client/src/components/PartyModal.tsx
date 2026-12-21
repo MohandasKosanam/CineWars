@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Check, History, RefreshCw, SkipForward, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { Check, Clock3, History, RefreshCw, ShieldAlert, SkipForward, Sparkles, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 import type { PartyHistoryEntry, PartyOfferState, PublicGameSnapshot } from '../types';
-import { TimerRing } from './TimerRing';
 
 interface PartyModalProps {
   offer: PartyOfferState;
@@ -16,13 +15,14 @@ interface PartyModalProps {
   onMarkDone: () => void;
   onVote: (vote: 'confirm' | 'dispute') => void;
   onSkip: () => void;
+  onDecline?: () => void;
+  onPostpone?: () => void;
 }
 
 export const PartyModal: React.FC<PartyModalProps> = ({
   offer,
   snapshot,
   history,
-  serverTimeOffset,
   onSubmitManual,
   onRespondManual,
   onRegenerate,
@@ -30,6 +30,8 @@ export const PartyModal: React.FC<PartyModalProps> = ({
   onMarkDone,
   onVote,
   onSkip,
+  onDecline,
+  onPostpone,
 }) => {
   const [manualText, setManualText] = useState('');
   const [manualKind, setManualKind] = useState<'truth' | 'dare'>(offer.kind);
@@ -70,18 +72,9 @@ export const PartyModal: React.FC<PartyModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {offer.deadlineAt && !offer.postMatch && (
-              <TimerRing
-                deadlineAt={offer.deadlineAt}
-                totalMs={
-                  offer.state === 'confirming'
-                    ? 20_000
-                    : (offer.frozenCountdownSeconds || 30) * 1000
-                }
-                serverTimeOffset={serverTimeOffset}
-                size={36}
-              />
-            )}
+            <span className="arena-pill" style={{ fontSize: 10.5, color: '#E7C77D', borderColor: 'rgba(231,199,125,0.38)' }}>
+              No timer
+            </span>
             <button
               type="button"
               className="btn-icon"
@@ -236,19 +229,31 @@ export const PartyModal: React.FC<PartyModalProps> = ({
                 </div>
               )}
 
-              {/* Active target controls: Done / Regenerate / Skip */}
+              {/* Active target controls: Done / Regenerate / Decline / Postpone / Skip */}
               {offer.state === 'active' && !offer.exhausted && (
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                   {isTarget ? (
                     <>
                       <button className="btn btn-primary" onClick={onMarkDone}>
                         <Check size={16} />
-                        Done
+                        Done — Request Approval
                       </button>
                       {canRegen && !offer.isManual && (
                         <button className="btn btn-secondary" onClick={onRegenerate}>
                           <RefreshCw size={15} />
                           Regenerate ({offer.maxRegenerations - offer.regenerationsUsed})
+                        </button>
+                      )}
+                      {onDecline && (
+                        <button className="btn btn-secondary" onClick={onDecline}>
+                          <ShieldAlert size={14} />
+                          Decline &amp; New Prompt
+                        </button>
+                      )}
+                      {onPostpone && !offer.postMatch && (
+                        <button className="btn btn-ghost" onClick={onPostpone}>
+                          <Clock3 size={14} />
+                          Postpone
                         </button>
                       )}
                       <button className="btn btn-ghost" onClick={onSkip}>
@@ -258,15 +263,21 @@ export const PartyModal: React.FC<PartyModalProps> = ({
                     </>
                   ) : (
                     <span className="xc-privacy-note">
-                      Waiting for {offer.targetPlayerName} to tap Done or Skip. No video/audio recording is ever required.
+                      Waiting for {offer.targetPlayerName} to complete, decline for a new prompt, postpone, or skip. No timer, no recording required.
                     </span>
                   )}
                 </div>
               )}
 
-              {/* Target can always skip cleanly during manual/exhausted state too */}
+              {/* Target can always skip or postpone cleanly during manual/exhausted state too */}
               {(offer.state === 'awaiting_manual' || offer.exhausted) && isTarget && (
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {onPostpone && !offer.postMatch && (
+                    <button className="btn btn-secondary btn-sm" onClick={onPostpone}>
+                      <Clock3 size={14} />
+                      Postpone
+                    </button>
+                  )}
                   <button className="btn btn-ghost btn-sm" onClick={onSkip}>
                     <SkipForward size={14} />
                     Skip without explanation
@@ -274,36 +285,58 @@ export const PartyModal: React.FC<PartyModalProps> = ({
                 </div>
               )}
 
-              {/* Confirmation voting phase */}
+              {/* Unanimous hint-restoration confirmation voting phase */}
               {offer.state === 'confirming' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
-                  <div style={{ fontSize: 13, color: '#F8F7F4' }}>
-                    {offer.frozenPolicy === 'host'
-                      ? 'Host confirmation'
-                      : 'Majority confirmation'}{' '}
-                    — {confirmCount} confirm · {disputeCount} dispute ({offer.eligibleVoterIds.length} eligible)
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center', width: '100%' }}>
+                  <div style={{ fontSize: 13, color: '#F8F7F4', textAlign: 'center' }}>
+                    <strong>Unanimous approval required</strong> — {confirmCount}/{offer.eligibleVoterIds.length} approved · {disputeCount} rejected
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    {offer.eligibleVoterIds.map((vid) => {
+                      const pl = snapshot.players.find((p) => p.id === vid);
+                      const v = offer.votes[vid];
+                      const statusLabel = v === 'confirm' ? 'Approved' : v === 'dispute' ? 'Rejected' : pl?.connected === false ? 'Offline · pending' : 'Pending';
+                      return (
+                        <span
+                          key={vid}
+                          className="arena-pill"
+                          style={{
+                            fontSize: 11,
+                            color: v === 'confirm' ? '#8CE0B0' : v === 'dispute' ? '#F6A2A9' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {pl?.name ?? 'Player'}: {statusLabel}
+                        </span>
+                      );
+                    })}
                   </div>
                   {isEligibleVoter && !myVote ? (
                     <div style={{ display: 'flex', gap: 10 }}>
                       <button className="btn btn-primary" onClick={() => onVote('confirm')}>
                         <ThumbsUp size={15} />
-                        Confirm
+                        Approve
                       </button>
                       <button className="btn btn-secondary" onClick={() => onVote('dispute')}>
                         <ThumbsDown size={15} />
-                        Dispute
+                        Reject
                       </button>
                     </div>
                   ) : myVote ? (
-                    <span className="xc-privacy-note">You voted: {myVote}. Waiting for remaining eligible voters…</span>
+                    <span className="xc-privacy-note">You voted: {myVote === 'confirm' ? 'Approve' : 'Reject'}. Waiting for all other players…</span>
                   ) : (
-                    <span className="xc-privacy-note">Waiting for confirmation vote…</span>
+                    <span className="xc-privacy-note">Waiting for explicit approval from every other participating player…</span>
+                  )}
+                  {onPostpone && !offer.postMatch && (isTarget || Boolean(snapshot.players.find((p) => p.id === snapshot.selfId)?.isHost)) && (
+                    <button className="btn btn-ghost btn-sm" onClick={onPostpone}>
+                      <Clock3 size={13} />
+                      Postpone &amp; Resume Match (0 keys restored)
+                    </button>
                   )}
                 </div>
               )}
 
               <div className="xc-privacy-note" style={{ textAlign: 'center' }}>
-                Policy: {offer.frozenPolicy} · Skip restore: {offer.frozenAllowSkipRestore ? 'On' : 'Off'} · Zero card penalties · No recording evidence.
+                Unanimous explicit approval · Any single reject denies keys &amp; queues a new prompt next turn · Disconnections never approve · Zero recording evidence.
               </div>
             </>
           )}

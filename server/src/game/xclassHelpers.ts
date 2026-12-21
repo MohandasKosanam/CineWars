@@ -2,8 +2,10 @@ import { getDeckWithOverrides } from './deck.js';
 import {
   DEFAULT_XCLASS_SETTINGS,
   type PrivateHintResult,
+  type XClassChallengeMode,
   type XClassConfirmationPolicy,
   type XClassHintType,
+  type XClassIntensity,
   type XClassMaxRestores,
   type XClassSettings,
   type XClassTone,
@@ -34,9 +36,10 @@ const VALID_COOLDOWNS = new Set([0, 1, 2]);
 const VALID_RESTORES = new Set<XClassMaxRestores>([0, 1, 2, 3, 'unlimited']);
 const VALID_KINDS = new Set(['truth', 'dare', 'both']);
 const VALID_SOURCES = new Set(['generated', 'manual', 'mixed']);
+const VALID_MODES = new Set<XClassChallengeMode>(['random', 'host_selected', 'player_selected', 'mixed']);
+const VALID_INTENSITIES = new Set<XClassIntensity>(['light', 'spicy', 'all']);
 const VALID_TONES = new Set<XClassTone>(['cinema', 'funny', 'raw', 'deep']);
-const VALID_COUNTDOWNS = new Set([0, 15, 30, 60]);
-const VALID_POLICIES = new Set<XClassConfirmationPolicy>(['majority', 'host', 'self']);
+const VALID_POLICIES = new Set<XClassConfirmationPolicy>(['unanimous', 'majority', 'host', 'self']);
 
 const VALID_CATEGORIES = new Set([
   'cinema',
@@ -52,6 +55,9 @@ const VALID_CATEGORIES = new Set([
   'dialogue_emotion',
   'dance_recreation',
   'group_comedy',
+  'personal_truth',
+  'telugu_dare',
+  'custom',
 ]);
 
 export function normalizeXClassSettings(
@@ -93,6 +99,21 @@ export function normalizeXClassSettings(
       ? raw.challengeSource
       : base.challengeSource;
 
+  const challengeMode =
+    raw.challengeMode !== undefined && VALID_MODES.has(raw.challengeMode)
+      ? raw.challengeMode
+      : base.challengeMode ?? DEFAULT_XCLASS_SETTINGS.challengeMode;
+
+  const allowPlayerCustomPrompts =
+    typeof raw.allowPlayerCustomPrompts === 'boolean'
+      ? raw.allowPlayerCustomPrompts
+      : base.allowPlayerCustomPrompts ?? DEFAULT_XCLASS_SETTINGS.allowPlayerCustomPrompts;
+
+  const intensityFilter =
+    raw.intensityFilter !== undefined && VALID_INTENSITIES.has(raw.intensityFilter)
+      ? raw.intensityFilter
+      : base.intensityFilter ?? DEFAULT_XCLASS_SETTINGS.intensityFilter;
+
   const tones = Array.isArray(raw.tones)
     ? Array.from(new Set(raw.tones.filter((t): t is XClassTone => VALID_TONES.has(t))))
     : [...base.tones];
@@ -101,15 +122,14 @@ export function normalizeXClassSettings(
     ? Array.from(new Set(raw.categories.filter((c) => typeof c === 'string' && VALID_CATEGORIES.has(c))))
     : [...base.categories];
 
-  const dareCountdownSeconds =
-    raw.dareCountdownSeconds !== undefined && VALID_COUNTDOWNS.has(raw.dareCountdownSeconds)
-      ? (raw.dareCountdownSeconds as 0 | 15 | 30 | 60)
-      : base.dareCountdownSeconds;
+  // CW-009: Truth or Dare challenges have NO countdown timer.
+  const dareCountdownSeconds = 0 as const;
 
-  const confirmationPolicy =
+  // CW-009: Hint-key restoration strictly requires unanimous explicit approval from every other participating player.
+  const confirmationPolicy: XClassConfirmationPolicy =
     raw.confirmationPolicy !== undefined && VALID_POLICIES.has(raw.confirmationPolicy)
       ? raw.confirmationPolicy
-      : base.confirmationPolicy;
+      : base.confirmationPolicy ?? 'unanimous';
 
   const regenerateLimit =
     typeof raw.regenerateLimit === 'number' && Number.isInteger(raw.regenerateLimit)
@@ -127,6 +147,9 @@ export function normalizeXClassSettings(
     restoreCooldownTurns,
     challengeKind,
     challengeSource,
+    challengeMode,
+    allowPlayerCustomPrompts,
+    intensityFilter,
     tones,
     categories,
     dareCountdownSeconds,
@@ -158,6 +181,13 @@ export function canRestoreKeys(
   return state.restoresUsed < settings.maxRestores;
 }
 
+/**
+ * CW-009 Mandatory Unanimous Hint Restoration Vote Evaluator:
+ * - For 'unanimous' (enforced for all hint restorations):
+ *   - A SINGLE 'dispute' (rejection) IMMEDIATELY returns 'disputed' (no keys restored).
+ *   - Restoring keys requires EVERY eligible other participating player to explicitly vote 'confirm'.
+ *   - Disconnection, abstention, missing votes, or expired sessions NEVER count as approval.
+ */
 export function evaluatePartyVotes(
   eligibleVoterIds: string[],
   votes: Record<string, 'confirm' | 'dispute'>,
@@ -180,6 +210,13 @@ export function evaluatePartyVotes(
       dispute += 1;
       cast += 1;
     }
+  }
+
+  if (policy === 'unanimous') {
+    if (dispute >= 1) return 'disputed';
+    if (confirm === total) return 'confirmed';
+    if (forceFinalize) return 'inconclusive';
+    return null;
   }
 
   // Strict majority wins early (in 2P, 1 voter -> 1 > 0.5 confirms or disputes immediately!)

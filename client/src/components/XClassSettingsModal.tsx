@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 import type {
+  CustomXClassPrompt,
   XClassChallengeKindSetting,
+  XClassChallengeMode,
   XClassChallengeSource,
-  XClassConfirmationPolicy,
   XClassHintType,
+  XClassIntensity,
   XClassMaxRestores,
   XClassSettings,
   XClassTone,
@@ -16,7 +18,11 @@ interface XClassSettingsModalProps {
   revision: number;
   inMatch: boolean;
   isHost: boolean;
+  selfId?: string;
+  customPrompts?: CustomXClassPrompt[];
   onSave: (patch: Partial<XClassSettings>) => void;
+  onAddCustomPrompt?: (payload: { kind: 'truth' | 'dare'; category: string; tone: XClassTone; prompt: string }) => void;
+  onRemoveCustomPrompt?: (promptId: string) => void;
   onClose: () => void;
 }
 
@@ -55,11 +61,19 @@ export const XClassSettingsModal: React.FC<XClassSettingsModalProps> = ({
   revision,
   inMatch,
   isHost,
+  selfId,
+  customPrompts = [],
   onSave,
+  onAddCustomPrompt,
+  onRemoveCustomPrompt,
   onClose,
 }) => {
   const [draft, setDraft] = useState<XClassSettings>(settings);
+  const [newPromptText, setNewPromptText] = useState('');
+  const [newPromptKind, setNewPromptKind] = useState<'truth' | 'dare'>('truth');
+  const [newPromptTone, setNewPromptTone] = useState<XClassTone>('cinema');
   const closeRef = useRef<HTMLButtonElement>(null);
+  const canAddCustom = Boolean(onAddCustomPrompt && (isHost || settings.allowPlayerCustomPrompts));
 
   useEffect(() => {
     setDraft(settings);
@@ -203,38 +217,52 @@ export const XClassSettingsModal: React.FC<XClassSettingsModalProps> = ({
             </div>
 
             <div className="field">
-              <label htmlFor="xc-timer">Dare Countdown</label>
+              <label htmlFor="xc-mode">Challenge Mode</label>
               <select
-                id="xc-timer"
+                id="xc-mode"
                 className="select"
                 disabled={!isHost}
-                value={draft.dareCountdownSeconds}
+                value={draft.challengeMode ?? 'mixed'}
                 onChange={(e) =>
-                  setDraft({ ...draft, dareCountdownSeconds: Number(e.target.value) as 0 | 15 | 30 | 60 })
+                  setDraft({ ...draft, challengeMode: e.target.value as XClassChallengeMode })
                 }
               >
-                <option value={15}>15 seconds</option>
-                <option value={30}>30 seconds (default)</option>
-                <option value={60}>60 seconds</option>
-                <option value={0}>Off</option>
+                <option value="mixed">Mixed (catalog + custom)</option>
+                <option value="random">Random (950 catalog)</option>
+                <option value="host_selected">Host selected</option>
+                <option value="player_selected">Player selected</option>
               </select>
             </div>
 
             <div className="field">
-              <label htmlFor="xc-policy">Completion Confirmation</label>
+              <label htmlFor="xc-intensity">Intensity Filter</label>
               <select
-                id="xc-policy"
+                id="xc-intensity"
                 className="select"
                 disabled={!isHost}
-                value={draft.confirmationPolicy}
+                value={draft.intensityFilter ?? 'all'}
                 onChange={(e) =>
-                  setDraft({ ...draft, confirmationPolicy: e.target.value as XClassConfirmationPolicy })
+                  setDraft({ ...draft, intensityFilter: e.target.value as XClassIntensity })
                 }
               >
-                <option value="majority">Majority of others (default)</option>
-                <option value="host">Host confirms</option>
-                <option value="self">Self-confirm</option>
+                <option value="all">All tones</option>
+                <option value="light">Light (cinema &amp; funny)</option>
+                <option value="spicy">Spicy (raw &amp; deep)</option>
               </select>
+            </div>
+
+            <div className="field">
+              <label>Truth or Dare Timer</label>
+              <div className="notice" style={{ padding: '9px 10px', fontSize: 11.5 }}>
+                Removed (no countdown timer). Normal turn timers are unaffected.
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Key Restoration Vote</label>
+              <div className="notice" style={{ padding: '9px 10px', fontSize: 11.5 }}>
+                Unanimous explicit approval required. Any single reject denies restoration and queues a new prompt next turn.
+              </div>
             </div>
 
             <div className="field">
@@ -311,74 +339,91 @@ export const XClassSettingsModal: React.FC<XClassSettingsModalProps> = ({
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 500 }}>Restore on Skip</div>
+              <div style={{ fontSize: 13, fontWeight: 500 }}>Allow Player Custom Prompts</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                Comfort option (Off by default). Always allows skipping without explanation.
+                Let non-host players add safe custom Truth or Dare cards to this room
               </div>
             </div>
             <button
               type="button"
               disabled={!isHost}
-              className={`btn btn-sm ${draft.restoreOnSkip ? 'btn-primary' : 'btn-secondary'}`}
-              aria-pressed={draft.restoreOnSkip}
-              onClick={() => setDraft({ ...draft, restoreOnSkip: !draft.restoreOnSkip })}
+              className={`btn btn-sm ${draft.allowPlayerCustomPrompts ? 'btn-primary' : 'btn-secondary'}`}
+              aria-pressed={draft.allowPlayerCustomPrompts}
+              onClick={() => setDraft({ ...draft, allowPlayerCustomPrompts: !draft.allowPlayerCustomPrompts })}
             >
-              {draft.restoreOnSkip ? 'On' : 'Off'}
+              {draft.allowPlayerCustomPrompts ? 'On' : 'Off'}
             </button>
           </div>
 
-          <div className="field">
-            <label>Allowed Hint Types</label>
-            <div className="xc-chip-row">
-              {ALL_HINT_TYPES.map((ht) => (
-                <button
-                  key={ht.id}
-                  type="button"
-                  disabled={!isHost}
-                  className={`xc-chip ${draft.allowedHintTypes.includes(ht.id) ? 'is-active' : ''}`}
-                  aria-pressed={draft.allowedHintTypes.includes(ht.id)}
-                  onClick={() => toggleHint(ht.id)}
-                >
-                  {ht.label}
-                </button>
-              ))}
+          {/* Custom Truth or Dare Deck */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+              Custom Truth or Dare ({customPrompts.length})
             </div>
-          </div>
-
-          <div className="field">
-            <label>Tone Filter (empty = mixed)</label>
-            <div className="xc-chip-row">
-              {ALL_TONES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  disabled={!isHost}
-                  className={`xc-chip ${draft.tones.includes(t.id) ? 'is-active' : ''}`}
-                  aria-pressed={draft.tones.includes(t.id)}
-                  onClick={() => toggleTone(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="field">
-            <label>Category Filter (empty = all 13)</label>
-            <div className="xc-chip-row">
-              {ALL_CATEGORIES.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  disabled={!isHost}
-                  className={`xc-chip ${draft.categories.includes(c.id) ? 'is-active' : ''}`}
-                  aria-pressed={draft.categories.includes(c.id)}
-                  onClick={() => toggleCat(c.id)}
-                >
-                  {c.label}
-                </button>
-              ))}
-            </div>
+            {canAddCustom && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <select className="select" value={newPromptKind} onChange={(e) => setNewPromptKind(e.target.value as 'truth' | 'dare')} aria-label="Custom prompt kind">
+                    <option value="truth">Truth</option>
+                    <option value="dare">Dare</option>
+                  </select>
+                  <select className="select" value={newPromptTone} onChange={(e) => setNewPromptTone(e.target.value as XClassTone)} aria-label="Custom prompt tone">
+                    <option value="cinema">Cinema</option>
+                    <option value="funny">Funny</option>
+                    <option value="raw">Raw</option>
+                    <option value="deep">Deep</option>
+                  </select>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="input"
+                    maxLength={180}
+                    placeholder="Add a safe Telugu/Tamil cinema truth or dare…"
+                    value={newPromptText}
+                    onChange={(e) => setNewPromptText(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={newPromptText.trim().length < 6}
+                    onClick={() => {
+                      onAddCustomPrompt?.({
+                        kind: newPromptKind,
+                        category: newPromptKind === 'truth' ? 'personal_truth' : 'telugu_dare',
+                        tone: newPromptTone,
+                        prompt: newPromptText.trim(),
+                      });
+                      setNewPromptText('');
+                    }}
+                  >
+                    <Plus size={14} />
+                    Add
+                  </button>
+                </div>
+              </div>
+            )}
+            {customPrompts.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 130, overflowY: 'auto' }}>
+                {customPrompts.map((cp) => (
+                  <div key={cp.id} className="xc-history-row" style={{ gap: 8 }}>
+                    <div style={{ minWidth: 0, fontSize: 12 }}>
+                      <span className="xc-badge" style={{ marginRight: 6 }}>{cp.kind}</span>
+                      <span>{cp.prompt}</span>
+                    </div>
+                    {(isHost || cp.createdById === selfId) && onRemoveCustomPrompt && (
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        aria-label="Remove custom prompt"
+                        onClick={() => onRemoveCustomPrompt(cp.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 

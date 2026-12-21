@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type { MovieDatabase } from '../db/movieDb.js';
 import type { XClassDatabase } from '../db/xclassDb.js';
-import { getDeckWithOverrides } from './deck.js';
 import {
   generateId,
   hashToken,
@@ -24,11 +23,19 @@ import {
 } from './xclassHelpers.js';
 import { normalizeTitle, validateMovieConnection } from '../validation/movieValidator.js';
 import {
+  buildMatchDeck,
+  computeDeckPreview,
+  normalizeCustomDeckConfig,
+  normalizeDifficultyPreset,
+  normalizeIndustryMode,
+  normalizeSpecialFrequency,
+} from './difficultyTiers.js';
+import {
   DEFAULT_XCLASS_SETTINGS,
-  DIFFICULTY_TIMER_SECONDS,
   type ActionResult,
   type CardDefinition,
   type ConnectionState,
+  type CustomXClassPrompt,
   type DifficultyPreset,
   type GameEvent,
   type GamePhase,
@@ -47,6 +54,7 @@ import {
   type XClassChallengeKind,
   type XClassHintType,
   type XClassSettings,
+  type XClassTone,
 } from '../types.js';
 import { CONFIG } from '../config.js';
 
@@ -56,7 +64,10 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxPlayers: 6,
   startingHandSize: 7,
   turnTimerSeconds: 45,
-  difficulty: 'balanced',
+  difficulty: 'normal',
+  industryMode: 'telugu_tamil',
+  specialFrequency: 'standard',
+  shuffleCooldownSeconds: 30,
   challengeWindowSeconds: 15,
   gameMode: 'classic',
   gameLevel: 'classic',
@@ -75,10 +86,20 @@ export class GameRoom {
 
   private deck: CardDefinition[] = [];
   private discardPile: CardDefinition[] = [];
+  private initialDeckSize = 175;
   private centerCard: CardDefinition | null = null;
   private previousCenterCard: CardDefinition | null = null;
   private lastPlayedCard: CardDefinition | null = null;
   private lastMovieConnection: PublicGameSnapshot['lastMovieConnection'] = null;
+
+  private lastShuffleAt: number | null = null;
+  private lastShuffleEventId: string | null = null;
+  private lastShuffleScope: 'pre_match' | 'redeal' | 'draw_pile' | null = null;
+  private firstTurnEventId: string | null = null;
+  private firstTurnPlayerId: string | null = null;
+  private firstTurnSeatIndex: number | null = null;
+  private preMatchShuffleCount = 0;
+  private deadlockNotice: PublicGameSnapshot['deadlockNotice'] = null;
 
   private activePlayerId: string | null = null;
   private direction: 1 | -1 = 1;
@@ -122,6 +143,9 @@ export class GameRoom {
   private postMatchPartyOffer: PartyOfferState | null = null;
   private pendingNextSkipCount = 0;
   private pendingPrevPlayerId: string | null = null;
+  private xclassCustomPrompts: CustomXClassPrompt[] = [];
+  private xclassPostponedOffers = new Map<string, PartyOfferState>();
+  private xclassRetryQueuedPlayerIds = new Set<string>();
 
   constructor(
     code: string,
@@ -154,32 +178,28 @@ export class GameRoom {
       input?.startingHandSize && allowedHands.includes(input.startingHandSize)
         ? input.startingHandSize
         : DEFAULT_ROOM_SETTINGS.startingHandSize;
-    const requestedTimer =
+
+    // CW-009: Deck-based difficulty is decoupled from turn timer!
+    const turnTimerSeconds =
       input?.turnTimerSeconds && allowedTimers.includes(input.turnTimerSeconds)
         ? input.turnTimerSeconds
-        : undefined;
-    const rawDifficulty = input?.difficulty;
-    let difficulty: DifficultyPreset;
-    let turnTimerSeconds: number;
-    if (rawDifficulty === 'custom') {
-      difficulty = 'custom';
-      turnTimerSeconds = requestedTimer ?? DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
-    } else if (rawDifficulty === 'easy' || rawDifficulty === 'balanced' || rawDifficulty === 'hard') {
-      const presetTimer = DIFFICULTY_TIMER_SECONDS[rawDifficulty];
-      if (requestedTimer === undefined || requestedTimer === presetTimer) {
-        difficulty = rawDifficulty;
-        turnTimerSeconds = presetTimer;
-      } else {
-        // Host customized the timer after choosing a preset.
-        difficulty = 'custom';
-        turnTimerSeconds = requestedTimer;
-      }
-    } else {
-      // Legacy rooms without a difficulty field: infer from the timer.
-      turnTimerSeconds = requestedTimer ?? DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
-      difficulty =
-        turnTimerSeconds === 90 ? 'easy' : turnTimerSeconds === 45 ? 'balanced' : turnTimerSeconds === 30 ? 'hard' : 'custom';
-    }
+        : DEFAULT_ROOM_SETTINGS.turnTimerSeconds;
+    const difficulty: DifficultyPreset =
+      input?.difficulty !== undefined
+        ? normalizeDifficultyPreset(input.difficulty)
+        : DEFAULT_ROOM_SETTINGS.difficulty;
+
+    const industryMode = normalizeIndustryMode(input?.industryMode);
+    const specialFrequency = normalizeSpecialFrequency(input?.specialFrequency);
+    const customDeck = input?.customDeck ? normalizeCustomDeckConfig(input.customDeck) : undefined;
+    const shuffleCooldownSeconds =
+      typeof input?.shuffleCooldownSeconds === 'number' &&
+      Number.isInteger(input.shuffleCooldownSeconds) &&
+      input.shuffleCooldownSeconds >= 5 &&
+      input.shuffleCooldownSeconds <= 180
+        ? input.shuffleCooldownSeconds
+        : DEFAULT_ROOM_SETTINGS.shuffleCooldownSeconds;
+
     const challengeWindowSeconds =
       input?.challengeWindowSeconds && allowedChallenge.includes(input.challengeWindowSeconds)
         ? input.challengeWindowSeconds
@@ -197,6 +217,10 @@ export class GameRoom {
       startingHandSize,
       turnTimerSeconds,
       difficulty,
+      industryMode,
+      specialFrequency,
+      ...(customDeck ? { customDeck } : {}),
+      shuffleCooldownSeconds,
       challengeWindowSeconds,
       gameMode,
       gameLevel,
@@ -713,32 +737,19 @@ export class GameRoom {
   public updateSettings(playerId: string, rawSettings: Partial<RoomSettings>): ActionResult {
     const p = this.findPlayer(playerId);
     if (!p || !p.isHost) return { ok: false, error: 'Only the host can change room settings.' };
-    if (this.phase !== 'lobby') return { ok: false, error: 'Settings can only be changed in the lobby.' };
+    if (this.phase !== 'lobby') {
+      return { ok: false, error: 'Deck and room settings are locked after the match starts.', code: 'SETTINGS_LOCKED' };
+    }
     const patch = rawSettings ?? {};
-    const merged: Partial<RoomSettings> = { ...this.settings, ...patch };
-    if (
-      (patch.difficulty === 'easy' || patch.difficulty === 'balanced' || patch.difficulty === 'hard') &&
-      patch.turnTimerSeconds === undefined
-    ) {
-      // Selecting a preset sets the matching timer.
-      merged.turnTimerSeconds = DIFFICULTY_TIMER_SECONDS[patch.difficulty];
-    }
-    if (
-      patch.turnTimerSeconds !== undefined &&
-      patch.difficulty === undefined &&
-      this.settings.difficulty !== 'custom'
-    ) {
-      // Changing only the timer customizes the preset unless it equals the preset timer.
-      const presetTimer = DIFFICULTY_TIMER_SECONDS[this.settings.difficulty];
-      merged.difficulty = patch.turnTimerSeconds === presetTimer ? this.settings.difficulty : 'custom';
-    }
-    if (
-      (patch.difficulty === 'easy' || patch.difficulty === 'balanced' || patch.difficulty === 'hard') &&
-      patch.turnTimerSeconds !== undefined &&
-      patch.turnTimerSeconds !== DIFFICULTY_TIMER_SECONDS[patch.difficulty]
-    ) {
-      merged.difficulty = 'custom';
-    }
+    const merged: Partial<RoomSettings> = {
+      ...this.settings,
+      ...patch,
+      ...(patch.customDeck !== undefined
+        ? { customDeck: patch.customDeck }
+        : patch.difficulty && patch.difficulty !== 'custom'
+          ? { customDeck: undefined }
+          : {}),
+    };
     const next = this.normalizeSettings(merged);
     if (next.maxPlayers < this.players.length) {
       return { ok: false, error: 'Max players cannot be less than current players in room.' };
@@ -747,6 +758,94 @@ export class GameRoom {
     if (next.gameLevel === 'xclass') {
       this.xclassSettingsRevision += 1;
     }
+    this.emit();
+    return { ok: true };
+  }
+
+  public resetSettingsToDefaults(playerId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || !p.isHost) return { ok: false, error: 'Only the host can reset settings.' };
+    if (this.phase !== 'lobby') return { ok: false, error: 'Settings are locked after the match starts.' };
+    this.settings = this.normalizeSettings({
+      ...DEFAULT_ROOM_SETTINGS,
+      maxPlayers: Math.max(2, this.players.length, DEFAULT_ROOM_SETTINGS.maxPlayers),
+      gameLevel: this.settings.gameLevel,
+    });
+    if (this.settings.gameLevel === 'xclass') this.xclassSettingsRevision += 1;
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * CW-009 Host-only Pre-Match Shuffle (records synchronized shuffle event & animation token).
+   */
+  public shufflePreMatch(playerId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || !p.isHost) return { ok: false, error: 'Only the host can shuffle the deck.', code: 'FORBIDDEN' };
+    if (this.phase !== 'lobby') return { ok: false, error: 'Use Draw-Pile Shuffle during a match.' };
+    this.preMatchShuffleCount += 1;
+    const ev = this.pushEvent('deck_shuffled', `${p.name} shuffled the match deck.`, {
+      actorId: p.id,
+      actorName: p.name,
+    });
+    this.lastShuffleAt = Date.now();
+    this.lastShuffleEventId = ev.id;
+    this.lastShuffleScope = 'pre_match';
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * CW-009 Host-only Pre-Match Shuffle & Redeal (re-shuffles and resets non-host ready marks cleanly).
+   */
+  public shuffleRedealPreMatch(playerId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || !p.isHost) return { ok: false, error: 'Only the host can shuffle and redeal.', code: 'FORBIDDEN' };
+    if (this.phase !== 'lobby') return { ok: false, error: 'Shuffle and redeal is only available before the match starts.' };
+    this.preMatchShuffleCount += 1;
+    for (const pl of this.players) {
+      pl.hand = [];
+    }
+    const ev = this.pushEvent('deck_redeal', `${p.name} shuffled and prepared a fresh deal.`, {
+      actorId: p.id,
+      actorName: p.name,
+    });
+    this.lastShuffleAt = Date.now();
+    this.lastShuffleEventId = ev.id;
+    this.lastShuffleScope = 'redeal';
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * CW-009 Host-only In-Match Draw Pile Shuffle:
+   * - Shuffles `this.deck` ONLY!
+   * - NEVER alters player hands, center card, discard pile, active turn, or match progress.
+   * - Enforces configurable cooldown (default 30s).
+   */
+  public shuffleDrawPile(playerId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p || !p.isHost) return { ok: false, error: 'Only the host can shuffle the draw pile.', code: 'FORBIDDEN' };
+    if (this.phase === 'lobby' || this.phase === 'finished') {
+      return { ok: false, error: 'No active draw pile to shuffle right now.' };
+    }
+    if (this.deck.length < 2) {
+      return { ok: false, error: 'Draw pile needs at least 2 cards to shuffle.' };
+    }
+    const cooldownMs = this.settings.shuffleCooldownSeconds * 1000;
+    const now = Date.now();
+    if (this.lastShuffleScope === 'draw_pile' && this.lastShuffleAt !== null && now - this.lastShuffleAt < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - (now - this.lastShuffleAt)) / 1000);
+      return { ok: false, error: `Shuffle cooldown active — wait ${waitSec}s.`, code: 'SHUFFLE_COOLDOWN' };
+    }
+    this.deck = secureShuffle(this.deck);
+    const ev = this.pushEvent('deck_shuffled', `${p.name} shuffled the remaining draw pile (${this.deck.length} cards).`, {
+      actorId: p.id,
+      actorName: p.name,
+    });
+    this.lastShuffleAt = now;
+    this.lastShuffleEventId = ev.id;
+    this.lastShuffleScope = 'draw_pile';
     this.emit();
     return { ok: true };
   }
@@ -817,15 +916,36 @@ export class GameRoom {
     this.lastPlayedCard = null;
     this.lastMovieConnection = null;
     this.lastEffect = null;
+    this.deadlockNotice = null;
     this.discardPile = [];
 
-    // Load exact frozen 200-card Master Deck V2 and shuffle securely
-    const fullDeck = secureShuffle(getDeckWithOverrides());
+    // CW-009: Build adaptive match deck from configured difficulty tier, industry, special frequency & custom deck
+    const preview = computeDeckPreview(this.settings, this.movieDb, { playerCount: this.players.length });
+    if (!preview.valid) {
+      return { ok: false, error: preview.errors[0] ?? 'Invalid deck configuration.', code: 'INVALID_DECK' };
+    }
+    const fullDeck = secureShuffle(buildMatchDeck(this.settings));
+    this.initialDeckSize = fullDeck.length;
 
-    // Pick initial celebrity card as center card (guaranteeing it's a celebrity card)
-    const centerIdx = fullDeck.findIndex((c) => c.type === 'celebrity');
-    if (centerIdx === -1) return { ok: false, error: 'Deck integrity error: no celebrity card found.' };
-    const [initialCenter] = fullDeck.splice(centerIdx, 1);
+    // Pick balanced opening center celebrity (preferring verified in-deck connectivity >= tier threshold)
+    const deckCelebSet = new Set(fullDeck.filter((c) => c.type === 'celebrity').map((c) => c.id));
+    const minOpeningDegree =
+      this.settings.difficulty === 'easy' ? 8 : this.settings.difficulty === 'moderate' ? 5 : 2;
+    const celebCandidates = fullDeck
+      .map((card, idx) => ({ card, idx }))
+      .filter(({ card }) => card.type === 'celebrity')
+      .map(({ card, idx }) => {
+        const deg = this.movieDb.getPlayableCardIdsFor(card.id).filter((id) => deckCelebSet.has(id) && id !== card.id).length;
+        return { card, idx, deg };
+      });
+    if (celebCandidates.length === 0) {
+      return { ok: false, error: 'Deck integrity error: no celebrity card found.' };
+    }
+    const wellConnected = celebCandidates.filter((c) => c.deg >= minOpeningDegree);
+    const nonDeadEnd = celebCandidates.filter((c) => c.deg >= 1);
+    const pool = wellConnected.length > 0 ? wellConnected : nonDeadEnd.length > 0 ? nonDeadEnd : celebCandidates;
+    const chosenCenter = pool[crypto.randomInt(0, pool.length)];
+    const [initialCenter] = fullDeck.splice(chosenCenter.idx, 1);
     this.centerCard = initialCenter;
     this.deck = fullDeck;
 
@@ -850,7 +970,10 @@ export class GameRoom {
       this.drawCardsForPlayer(pl, handSize, false);
     }
 
-    this.activePlayerId = this.players[0].id;
+    // CW-009: Randomly select the first turn player (host does NOT automatically go first!)
+    const firstIdx = crypto.randomInt(0, this.players.length);
+    const firstPlayer = this.players[firstIdx];
+    this.activePlayerId = firstPlayer.id;
     this.phase = 'awaiting_move';
     this.turnNumber = 1;
 
@@ -860,6 +983,8 @@ export class GameRoom {
     this.xclassHistory = [];
     this.activePartyOffer = null;
     this.postMatchPartyOffer = null;
+    this.xclassPostponedOffers.clear();
+    this.xclassRetryQueuedPlayerIds.clear();
     this.pendingNextSkipCount = 0;
     this.pendingPrevPlayerId = null;
     if (this.settings.gameLevel === 'xclass') {
@@ -868,9 +993,18 @@ export class GameRoom {
       }
     }
 
+    const firstEv = this.pushEvent(
+      'first_turn_selected',
+      `Random first turn: ${firstPlayer.name} (seat ${firstPlayer.seatIndex + 1}) opens!`,
+      { actorId: firstPlayer.id, actorName: firstPlayer.name }
+    );
+    this.firstTurnEventId = firstEv.id;
+    this.firstTurnPlayerId = firstPlayer.id;
+    this.firstTurnSeatIndex = firstPlayer.seatIndex;
+
     this.pushEvent(
       'match_started',
-      `Match started${this.settings.gameLevel === 'xclass' ? ' (XClass)' : ''}. Opening center celebrity: ${initialCenter.name}.`,
+      `Match started${this.settings.gameLevel === 'xclass' ? ' (XClass)' : ''} · ${this.initialDeckSize}-card deck (${this.settings.difficulty}). Opening center celebrity: ${initialCenter.name}.`,
       { card: initialCenter }
     );
     this.startActiveTurnTimer();
@@ -1003,11 +1137,17 @@ export class GameRoom {
     if (this.settings.gameLevel === 'xclass' && prevPlayer) {
       const xs = this.getXClassState(prevPlayer.id);
       if (xs) {
-        if (xs.partyChallengeQueued) {
+        if (
+          xs.partyChallengeQueued ||
+          this.xclassRetryQueuedPlayerIds.has(prevPlayer.id) ||
+          this.xclassPostponedOffers.has(prevPlayer.id)
+        ) {
+          const isRetry = this.xclassRetryQueuedPlayerIds.has(prevPlayer.id);
           xs.partyChallengeQueued = false;
+          this.xclassRetryQueuedPlayerIds.delete(prevPlayer.id);
           this.pendingNextSkipCount = skipCount;
           this.pendingPrevPlayerId = prevPlayer.id;
-          this.startPartyIntermission(prevPlayer);
+          this.startPartyIntermission(prevPlayer, isRetry);
           return;
         }
         if (xs.cooldownTurnsLeft > 0) {
@@ -1016,7 +1156,92 @@ export class GameRoom {
       }
     }
 
+    // CW-009 Deadlock Protection: check center connectivity strictly server-side before next turn
+    this.checkAndRecoverDeadlock();
+
     this.continueTurnAfterIntermission(this.activePlayerId, skipCount);
+  }
+
+  /**
+   * CW-009 Server-Side Deadlock Detection & Recovery:
+   * Checks verified movie connections for the current center celebrity against remaining match cards
+   * without EVER exposing opponent hands or movie answers. Only triggers when 0 verified edges exist
+   * AND no swap special card ('cut' | 'crossover' | 'flashback') remains in the pool.
+   */
+  public checkAndRecoverDeadlock(): { detected: boolean; recovered: boolean; previousCenterName?: string; newCenterName?: string } {
+    if (!this.centerCard || this.phase === 'lobby' || this.phase === 'finished') {
+      return { detected: false, recovered: false };
+    }
+    const allInMatch = [
+      ...this.deck,
+      ...this.discardPile,
+      ...this.players.flatMap((p) => p.hand),
+    ];
+    const remainingCelebIds = new Set(
+      allInMatch.filter((c) => c.type === 'celebrity' && c.id !== this.centerCard!.id).map((c) => c.id)
+    );
+    const verifiedNeighbors = this.movieDb
+      .getPlayableCardIdsFor(this.centerCard.id)
+      .filter((id) => remainingCelebIds.has(id));
+    if (verifiedNeighbors.length > 0) {
+      return { detected: false, recovered: false };
+    }
+    const hasSwapSpecial = allInMatch.some(
+      (c) => c.type === 'special' && (c.power === 'cut' || c.power === 'crossover' || c.power === 'flashback')
+    );
+    if (hasSwapSpecial) {
+      return { detected: false, recovered: false };
+    }
+
+    // Genuine deadlock detected — swap center with highest-connectivity celebrity from deck/discard
+    const oldCenter = this.centerCard;
+    this.pushEvent(
+      'deadlock_detected',
+      `Deadlock protection: ${oldCenter.name} has no remaining verified movie connections.`,
+      { card: oldCenter }
+    );
+    const pool = [...this.deck, ...this.discardPile].filter(
+      (c) => c.type === 'celebrity' && c.id !== oldCenter.id
+    );
+    let bestCard: CardDefinition | null = null;
+    let bestDeg = -1;
+    for (const cand of pool) {
+      const deg = this.movieDb
+        .getPlayableCardIdsFor(cand.id)
+        .filter((id) => remainingCelebIds.has(id) && id !== cand.id).length;
+      if (deg > bestDeg) {
+        bestDeg = deg;
+        bestCard = cand;
+      }
+    }
+    if (!bestCard || bestDeg <= 0) {
+      return { detected: true, recovered: false, previousCenterName: oldCenter.name };
+    }
+    this.removeCardFromDeckAndDiscard(bestCard.id);
+    this.discardPile = this.discardPile.filter((c) => c.id !== oldCenter.id);
+    this.discardPile.push(oldCenter);
+    this.previousCenterCard = oldCenter;
+    this.centerCard = bestCard;
+    this.lastMovieConnection = null;
+
+    const ev = this.pushEvent(
+      'deadlock_recovered',
+      `Deadlock recovered: ${oldCenter.name} swapped for ${bestCard.name} (${bestDeg} verified connections in deck).`,
+      { card: bestCard }
+    );
+    this.deadlockNotice = {
+      eventId: ev.id,
+      message: `No verified connections remained for ${oldCenter.name}. Swapped cleanly with ${bestCard.name}.`,
+      previousCenterName: oldCenter.name,
+      newCenterName: bestCard.name,
+      timestamp: Date.now(),
+    };
+    return {
+      detected: true,
+      recovered: true,
+      previousCenterName: oldCenter.name,
+      newCenterName: bestCard.name,
+    };
   }
 
   private continueTurnAfterIntermission(fromPlayerId: string | null, skipCount: number): void {
@@ -1938,8 +2163,17 @@ export class GameRoom {
     this.deck = [];
     this.discardPile = [];
     this.lastEffect = null;
+    this.deadlockNotice = null;
+    this.firstTurnEventId = null;
+    this.firstTurnPlayerId = null;
+    this.firstTurnSeatIndex = null;
+    this.lastShuffleAt = null;
+    this.lastShuffleEventId = null;
+    this.lastShuffleScope = null;
     this.activePartyOffer = null;
     this.postMatchPartyOffer = null;
+    this.xclassPostponedOffers.clear();
+    this.xclassRetryQueuedPlayerIds.clear();
     this.pendingNextSkipCount = 0;
     this.pendingPrevPlayerId = null;
     // Reset match-scoped XClass counters while keeping bounded recentPromptIds across rematches
@@ -2012,6 +2246,23 @@ export class GameRoom {
       lastMovieConnection: this.lastMovieConnection,
       deckCount: this.deck.length,
       discardCount: this.discardPile.length,
+      initialDeckSize: this.initialDeckSize,
+      deckLocked: this.phase !== 'lobby',
+      shuffleState: {
+        lastShuffleAt: this.lastShuffleAt,
+        lastShuffleEventId: this.lastShuffleEventId,
+        lastShuffleScope: this.lastShuffleScope,
+        cooldownSeconds: this.settings.shuffleCooldownSeconds,
+        cooldownRemainingMs:
+          this.lastShuffleScope === 'draw_pile' && this.lastShuffleAt !== null
+            ? Math.max(0, this.settings.shuffleCooldownSeconds * 1000 - (now - this.lastShuffleAt))
+            : 0,
+        firstTurnEventId: this.firstTurnEventId,
+        firstTurnPlayerId: this.firstTurnPlayerId,
+        firstTurnSeatIndex: this.firstTurnSeatIndex,
+        preMatchShuffleCount: this.preMatchShuffleCount,
+      },
+      deadlockNotice: this.deadlockNotice,
       activePlayerId: this.activePlayerId,
       direction: this.direction,
       climaxActiveForNext: this.climaxActiveForNext,
@@ -2072,11 +2323,15 @@ export class GameRoom {
     target: PlayerRecord,
     postMatch: boolean,
     overrideIgnoreFilters = false,
-    forceKind?: XClassChallengeKind
+    forceKind?: XClassChallengeKind,
+    isRetry = false
   ): PartyOfferState {
     const xc = this.settings.xclass;
     const kind = forceKind ?? this.pickPartyKind();
-    const useManualPromptPhase = xc.challengeSource === 'manual' && !overrideIgnoreFilters;
+    // CW-009: honor challengeMode ('random' | 'host_selected' | 'player_selected' | 'mixed')
+    const useManualPromptPhase =
+      !overrideIgnoreFilters &&
+      (xc.challengeSource === 'manual' || xc.challengeMode === 'host_selected' || xc.challengeMode === 'player_selected');
 
     const base: PartyOfferState = {
       id: generateId('party'),
@@ -2084,9 +2339,10 @@ export class GameRoom {
       targetPlayerName: target.name,
       state: useManualPromptPhase ? 'awaiting_manual' : 'active',
       settingsRevision: this.xclassSettingsRevision,
-      frozenPolicy: xc.confirmationPolicy,
-      frozenAllowSkipRestore: xc.restoreOnSkip,
-      frozenCountdownSeconds: xc.dareCountdownSeconds,
+      // CW-009: hint restoration strictly enforces unanimous explicit approval from every other participating player!
+      frozenPolicy: 'unanimous',
+      frozenAllowSkipRestore: false,
+      frozenCountdownSeconds: 0, // CW-009: Truth or Dare has NO countdown timer!
       challengeId: null,
       kind,
       category: 'manual',
@@ -2108,9 +2364,38 @@ export class GameRoom {
       resolution: null,
       restoredKeys: 0,
       postMatch,
+      requiresUnanimous: true,
+      isCustomPrompt: false,
+      declinedCount: 0,
+      retryOnNextTurn: isRetry,
     };
 
     if (useManualPromptPhase) {
+      return base;
+    }
+
+    // CW-009: Include unseen custom prompts matching filters when source is 'mixed' or mode is 'mixed'
+    const eligibleCustom = this.xclassCustomPrompts.filter((cp) => {
+      if (this.xclassSeenPromptIds.has(cp.id)) return false;
+      if (xc.challengeKind !== 'both' && cp.kind !== xc.challengeKind) return false;
+      if (!overrideIgnoreFilters && xc.tones.length > 0 && !xc.tones.includes(cp.tone)) return false;
+      if (!overrideIgnoreFilters && xc.intensityFilter === 'light' && cp.tone === 'raw') return false;
+      if (!overrideIgnoreFilters && xc.intensityFilter === 'spicy' && cp.tone !== 'raw' && cp.tone !== 'deep') return false;
+      return true;
+    });
+    if (eligibleCustom.length > 0 && (xc.challengeSource === 'manual' || crypto.randomInt(0, 3) === 0)) {
+      const cp = eligibleCustom[crypto.randomInt(0, eligibleCustom.length)];
+      this.recordRecentPrompt(cp.id, 'custom', null);
+      base.challengeId = cp.id;
+      base.kind = cp.kind;
+      base.category = cp.category;
+      base.tone = cp.tone;
+      base.family = 'custom';
+      base.prompt = cp.prompt;
+      base.isManual = false;
+      base.isCustomPrompt = true;
+      base.suggestedById = cp.createdById;
+      base.suggestedByName = cp.createdByName;
       return base;
     }
 
@@ -2120,9 +2405,20 @@ export class GameRoom {
       return base;
     }
 
+    // Apply intensityFilter on top of host tone selection
+    let effectiveTones: XClassTone[] = overrideIgnoreFilters ? [] : [...xc.tones];
+    if (!overrideIgnoreFilters && effectiveTones.length === 0) {
+      if (xc.intensityFilter === 'light') effectiveTones = ['cinema', 'funny'];
+      else if (xc.intensityFilter === 'spicy') effectiveTones = ['raw', 'deep'];
+    } else if (!overrideIgnoreFilters && xc.intensityFilter === 'light') {
+      effectiveTones = effectiveTones.filter((t) => t !== 'raw');
+    } else if (!overrideIgnoreFilters && xc.intensityFilter === 'spicy') {
+      effectiveTones = effectiveTones.filter((t) => t === 'raw' || t === 'deep');
+    }
+
     let row = this.xclassDb.selectChallenge({
       kind,
-      tones: overrideIgnoreFilters ? [] : xc.tones,
+      tones: effectiveTones,
       categories: overrideIgnoreFilters ? [] : xc.categories,
       seenIds: this.xclassSeenPromptIds,
       recentIds: this.xclassRecentPromptIds,
@@ -2133,7 +2429,7 @@ export class GameRoom {
       const altKind: XClassChallengeKind = kind === 'truth' ? 'dare' : 'truth';
       row = this.xclassDb.selectChallenge({
         kind: altKind,
-        tones: overrideIgnoreFilters ? [] : xc.tones,
+        tones: effectiveTones,
         categories: overrideIgnoreFilters ? [] : xc.categories,
         seenIds: this.xclassSeenPromptIds,
         recentIds: this.xclassRecentPromptIds,
@@ -2148,7 +2444,7 @@ export class GameRoom {
       return base;
     }
 
-    // Mark seen immediately (including skipped or regenerated)
+    // Mark seen immediately (including skipped, declined, or regenerated — strict non-repetition!)
     this.recordRecentPrompt(row.id, row.family, row.celebrity_card_id);
     base.challengeId = row.id;
     base.kind = row.kind;
@@ -2162,32 +2458,90 @@ export class GameRoom {
     return base;
   }
 
-  private schedulePartyTimer(offer: PartyOfferState, seconds: number): void {
-    if (offer.postMatch || seconds <= 0) {
-      offer.deadlineAt = null;
-      return;
-    }
-    const ms = seconds * 1000;
-    offer.deadlineAt = Date.now() + ms;
-    this.scheduleTimeout(ms, () => this.handlePartyTimeout());
+  private schedulePartyTimer(offer: PartyOfferState, _seconds: number): void {
+    // CW-009: Countdown timer is completely REMOVED from Truth or Dare challenges!
+    offer.deadlineAt = null;
+    this.clearTimer();
   }
 
-  private startPartyIntermission(target: PlayerRecord): void {
+  private startPartyIntermission(target: PlayerRecord, isRetry = false): void {
     this.clearTimer();
     this.phase = 'party_intermission';
-    const offer = this.buildPartyOffer(target, false);
+    // Resume a postponed challenge if one was saved for this player, else build a brand-new unseen prompt
+    const postponed = !isRetry ? this.xclassPostponedOffers.get(target.id) : undefined;
+    const offer = postponed ?? this.buildPartyOffer(target, false, false, undefined, isRetry);
+    if (postponed) this.xclassPostponedOffers.delete(target.id);
+    offer.deadlineAt = null; // Guaranteed NO countdown timer
+    offer.frozenCountdownSeconds = 0;
     this.activePartyOffer = offer;
-    if (offer.state === 'active' && !offer.exhausted && offer.frozenCountdownSeconds > 0) {
-      this.schedulePartyTimer(offer, offer.frozenCountdownSeconds);
-    } else if (offer.state === 'awaiting_manual') {
-      this.schedulePartyTimer(offer, 45);
-    }
     this.pushEvent(
       'xclass_party_started',
-      `XClass Party Intermission for ${target.name} (${offer.kind}).`,
+      `XClass Truth or Dare for ${target.name} (${offer.kind}${isRetry ? ' — retry challenge' : ''}). No countdown timer.`,
       { actorId: target.id, actorName: target.name }
     );
     this.emit();
+  }
+
+  /** CW-009: Add a validated custom Truth or Dare prompt (prompt template only — zero personal answers!). */
+  public addCustomXClassPrompt(
+    playerId: string,
+    payload: { kind?: unknown; category?: unknown; tone?: unknown; prompt?: unknown }
+  ): ActionResult & { promptId?: string } {
+    if (this.settings.gameLevel !== 'xclass') {
+      return { ok: false, error: 'Custom prompts are only available in XClass mode.', code: 'CLASSIC_MODE' };
+    }
+    const p = this.findPlayer(playerId);
+    if (!p) return { ok: false, error: 'Player not found.' };
+    if (!p.isHost && !this.settings.xclass.allowPlayerCustomPrompts) {
+      return { ok: false, error: 'Only the host can add custom prompts in this room.', code: 'FORBIDDEN' };
+    }
+    const clean = sanitizeManualPrompt(payload?.prompt);
+    if (!clean.ok) return { ok: false, error: clean.error };
+    if (this.xclassCustomPrompts.length >= 60) {
+      return { ok: false, error: 'Maximum of 60 custom prompts per room reached.' };
+    }
+    const kind: XClassChallengeKind = payload?.kind === 'dare' ? 'dare' : 'truth';
+    const validTones: XClassTone[] = ['cinema', 'funny', 'raw', 'deep'];
+    const tone: XClassTone = validTones.includes(payload?.tone as XClassTone)
+      ? (payload.tone as XClassTone)
+      : 'cinema';
+    const rawCat = typeof payload?.category === 'string' ? payload.category.trim().slice(0, 32) : 'custom';
+    const category = rawCat || 'custom';
+    // Deduplicate identical prompts in the same room
+    if (this.xclassCustomPrompts.some((c) => c.prompt.toLowerCase() === clean.value.toLowerCase())) {
+      return { ok: false, error: 'That custom prompt is already in the room deck.' };
+    }
+    const entry: CustomXClassPrompt = {
+      id: generateId('cust'),
+      kind,
+      category,
+      tone,
+      prompt: clean.value,
+      createdById: p.id,
+      createdByName: p.name,
+      createdAt: Date.now(),
+    };
+    this.xclassCustomPrompts.push(entry);
+    this.pushEvent('xclass_prompt_custom', `${p.name} added a custom ${kind} prompt to the XClass deck.`, {
+      actorId: p.id,
+      actorName: p.name,
+    });
+    this.emit();
+    return { ok: true, promptId: entry.id };
+  }
+
+  public removeCustomXClassPrompt(playerId: string, promptId: string): ActionResult {
+    const p = this.findPlayer(playerId);
+    if (!p) return { ok: false, error: 'Player not found.' };
+    const idx = this.xclassCustomPrompts.findIndex((c) => c.id === promptId);
+    if (idx === -1) return { ok: false, error: 'Custom prompt not found.' };
+    const target = this.xclassCustomPrompts[idx];
+    if (!p.isHost && target.createdById !== p.id) {
+      return { ok: false, error: 'Only the host or creator can remove this prompt.', code: 'FORBIDDEN' };
+    }
+    this.xclassCustomPrompts.splice(idx, 1);
+    this.emit();
+    return { ok: true };
   }
 
   public requestHint(
@@ -2534,35 +2888,27 @@ export class GameRoom {
     if (playerId !== offer.targetPlayerId) {
       return { ok: false, error: 'Only the target player can mark the challenge Done.' };
     }
-    if (offer.frozenPolicy === 'self') {
-      this.resolvePartyOffer('confirmed', true);
-      return { ok: true };
-    }
 
-    // Freeze eligible connected voters at offer completion request time!
-    const others = this.players.filter((p) => p.id !== offer.targetPlayerId && p.connected);
-    let voters: string[];
-    if (offer.frozenPolicy === 'host') {
-      const host = others.find((p) => p.isHost);
-      voters = host ? [host.id] : [];
-    } else {
-      voters = others.map((p) => p.id);
-    }
+    // CW-009 MANDATORY HINT RESTORATION RULES:
+    // - EVERY other participating player (non-left, including temporarily disconnected players!) must explicitly approve.
+    // - Disconnection, abstention, missing votes, or expired sessions NEVER count as approval.
+    // - No self-approval, no duplicate votes, no host override.
+    // - No countdown timer! Unresolved challenges can be postponed cleanly without blocking the match.
+    const others = this.players.filter((p) => p.id !== offer.targetPlayerId && !p.permanentlyLeft);
+    const voters = others.map((p) => p.id);
 
+    offer.frozenPolicy = 'unanimous';
+    offer.requiresUnanimous = true;
     offer.eligibleVoterIds = voters;
     offer.votes = {};
     offer.state = 'confirming';
+    offer.deadlineAt = null; // No countdown timer!
 
     if (voters.length === 0) {
       this.resolvePartyOffer('inconclusive', false);
       return { ok: true };
     }
 
-    if (!offer.postMatch) {
-      this.schedulePartyTimer(offer, 20); // Proposed 20s confirmation deadline
-    } else {
-      offer.deadlineAt = Date.now() + 20_000;
-    }
     this.emit();
     return { ok: true };
   }
@@ -2575,15 +2921,119 @@ export class GameRoom {
     if (vote !== 'confirm' && vote !== 'dispute') {
       return { ok: false, error: 'Invalid vote.' };
     }
+    if (playerId === offer.targetPlayerId) {
+      return { ok: false, error: 'You cannot approve your own Truth or Dare challenge.', code: 'SELF_APPROVAL_FORBIDDEN' };
+    }
     if (!offer.eligibleVoterIds.includes(playerId)) {
       return { ok: false, error: 'You are not eligible to vote on this challenge.' };
     }
-    // Idempotent duplicate vote guard
+    // Idempotent duplicate vote guard: first vote stands and cannot be overwritten/duplicated
     if (offer.votes[playerId] !== undefined) {
+      return { ok: true, replayed: true };
+    }
+    const voter = this.findPlayer(playerId);
+    offer.votes[playerId] = vote;
+    this.pushEvent(
+      'xclass_hint_restore_voted',
+      `${voter?.name ?? 'Player'} voted ${vote === 'confirm' ? 'Approve' : 'Reject'} on ${offer.targetPlayerName}'s challenge.`,
+      { actorId: playerId, actorName: voter?.name }
+    );
+    this.tryResolvePartyVotesIfDecided(false);
+    return { ok: true };
+  }
+
+  /**
+   * CW-009: Voluntary refusal of an uncomfortable challenge — immediately provides a different unseen alternative
+   * without disclosing private info or restoring keys prematurely.
+   */
+  public declinePartyOffer(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state === 'resolved') {
+      return { ok: false, error: 'No active challenge to decline.' };
+    }
+    if (playerId !== offer.targetPlayerId) {
+      return { ok: false, error: 'Only the target player can decline their challenge.' };
+    }
+    if (offer.state === 'confirming') {
+      return { ok: false, error: 'Voting is already open; use Postpone or wait for votes.' };
+    }
+    const target = this.findPlayer(offer.targetPlayerId);
+    if (!target) return { ok: false, error: 'Player not found.' };
+
+    this.xclassHistory.push({
+      id: generateId('xh'),
+      promptId: offer.challengeId ?? 'manual',
+      kind: offer.kind,
+      category: offer.category,
+      isManual: offer.isManual,
+      result: 'declined',
+      participantId: offer.targetPlayerId,
+      settingsRevision: offer.settingsRevision,
+      timestamp: Date.now(),
+    });
+    const next = this.buildPartyOffer(target, offer.postMatch, false, undefined, Boolean(offer.retryOnNextTurn));
+    next.declinedCount = (offer.declinedCount ?? 0) + 1;
+    next.regenerationsUsed = offer.regenerationsUsed;
+    next.maxRegenerations = offer.maxRegenerations;
+    next.settingsRevision = offer.settingsRevision;
+    if (offer.postMatch) this.postMatchPartyOffer = next;
+    else this.activePartyOffer = next;
+    this.pushEvent(
+      'xclass_prompt_declined',
+      `${target.name} declined a prompt — a new alternative was dealt.`,
+      { actorId: target.id, actorName: target.name }
+    );
+    this.emit();
+    return { ok: true };
+  }
+
+  /**
+   * CW-009: Postpone an unresolved Truth or Dare / voting challenge so the match is NEVER permanently blocked.
+   * Restores ZERO hint keys; keeps the challenge state safely stored for the player.
+   */
+  public postponePartyOffer(playerId: string): ActionResult {
+    const offer = this.getActiveOrPostMatchOffer();
+    if (!offer || offer.state === 'resolved') {
+      return { ok: false, error: 'No active challenge to postpone.' };
+    }
+    const caller = this.findPlayer(playerId);
+    if (!caller) return { ok: false, error: 'Player not found.' };
+    if (playerId !== offer.targetPlayerId && !caller.isHost) {
+      return { ok: false, error: 'Only the target player or host can postpone an unresolved challenge.' };
+    }
+
+    if (offer.postMatch) {
+      this.postMatchPartyOffer = null;
+      this.emit();
       return { ok: true };
     }
-    offer.votes[playerId] = vote;
-    this.tryResolvePartyVotesIfDecided(false);
+
+    this.clearTimer();
+    const targetId = offer.targetPlayerId;
+    this.xclassPostponedOffers.set(targetId, { ...offer, votes: { ...offer.votes }, eligibleVoterIds: [...offer.eligibleVoterIds], deadlineAt: null });
+    this.xclassHistory.push({
+      id: generateId('xh'),
+      promptId: offer.challengeId ?? 'manual',
+      kind: offer.kind,
+      category: offer.category,
+      isManual: offer.isManual,
+      result: 'postponed',
+      participantId: targetId,
+      settingsRevision: offer.settingsRevision,
+      timestamp: Date.now(),
+    });
+    this.pushEvent(
+      'xclass_prompt_postponed',
+      `${offer.targetPlayerName}'s challenge was postponed so play can continue (0 keys restored).`,
+      { actorId: caller.id, actorName: caller.name, targetId }
+    );
+    const fromId = this.pendingPrevPlayerId;
+    const skipCount = this.pendingNextSkipCount;
+    this.activePartyOffer = null;
+    this.pendingPrevPlayerId = null;
+    this.pendingNextSkipCount = 0;
+    this.continueTurnAfterIntermission(fromId, skipCount);
+    this.emit();
     return { ok: true };
   }
 
@@ -2595,9 +3045,8 @@ export class GameRoom {
     if (playerId !== offer.targetPlayerId) {
       return { ok: false, error: 'Only the target player can skip their challenge.' };
     }
-    // Never let a player dodge a pending confirmation dispute via restoreOnSkip
-    const allowSkipRestore = offer.state === 'confirming' ? false : offer.frozenAllowSkipRestore;
-    this.resolvePartyOffer('skipped', allowSkipRestore);
+    // CW-009: Skipping NEVER restores hint keys (strict unanimous approval required).
+    this.resolvePartyOffer('skipped', false);
     return { ok: true };
   }
 
@@ -2638,25 +3087,37 @@ export class GameRoom {
     offer.resolution = resolution;
     offer.deadlineAt = null;
 
-    // Exact-once key restoration check (capped by maxRestores + cooldownTurnsLeft; postMatch never alters match!)
+    // Exact-once key restoration check (strictly requires unanimous approval!)
     let restoredKeys = 0;
     const xs = this.getXClassState(offer.targetPlayerId);
-    if (!offer.postMatch && allowRestore) {
+    if (!offer.postMatch && allowRestore && resolution === 'confirmed') {
       if (xs && canRestoreKeys(xs, this.settings.xclass)) {
         xs.keysRemaining = this.settings.xclass.hintKeysPerPlayer;
         xs.restoresUsed += 1;
         xs.cooldownTurnsLeft = this.settings.xclass.restoreCooldownTurns;
         restoredKeys = xs.keysRemaining;
+        this.xclassRetryQueuedPlayerIds.delete(offer.targetPlayerId);
         this.pushEvent(
           'xclass_keys_restored',
-          `${offer.targetPlayerName} restored ${restoredKeys} hint keys.`,
+          `${offer.targetPlayerName} restored ${restoredKeys} hint keys (unanimous approval).`,
           { actorId: offer.targetPlayerId, actorName: offer.targetPlayerName }
         );
       }
     }
-    // If no restoration happened on this completed turn, advance existing cooldown by 1 own turn
-    if (!offer.postMatch && restoredKeys === 0 && xs && xs.cooldownTurnsLeft > 0) {
-      xs.cooldownTurnsLeft -= 1;
+    // CW-009 Rule 4 & 5: A single rejection means NO keys restored, AND on the player's next eligible card turn
+    // a DIFFERENT Truth or Dare challenge is queued automatically!
+    if (!offer.postMatch && (resolution === 'disputed' || resolution === 'inconclusive' || resolution === 'skipped')) {
+      if (resolution === 'disputed') {
+        this.xclassRetryQueuedPlayerIds.add(offer.targetPlayerId);
+        this.pushEvent(
+          'xclass_hint_restore_denied',
+          `Hint restoration denied for ${offer.targetPlayerName} (0 keys restored). A new challenge will be offered next turn.`,
+          { actorId: offer.targetPlayerId, actorName: offer.targetPlayerName }
+        );
+      }
+      if (xs && xs.cooldownTurnsLeft > 0) {
+        xs.cooldownTurnsLeft -= 1;
+      }
     }
     offer.restoredKeys = restoredKeys;
 
@@ -2714,7 +3175,8 @@ export class GameRoom {
         keysRemaining: xs?.keysRemaining ?? 0,
         restoresUsed: xs?.restoresUsed ?? 0,
         cooldownTurnsLeft: xs?.cooldownTurnsLeft ?? 0,
-        partyChallengeQueued: xs?.partyChallengeQueued ?? false,
+        partyChallengeQueued: Boolean(xs?.partyChallengeQueued || this.xclassRetryQueuedPlayerIds.has(pl.id)),
+        postponedChallenge: this.xclassPostponedOffers.has(pl.id),
       };
     }
     const selfState = this.getXClassState(playerId);
@@ -2725,6 +3187,7 @@ export class GameRoom {
         restoresUsed: 0,
         cooldownTurnsLeft: 0,
         partyChallengeQueued: false,
+        postponedChallenge: false,
       },
       players,
       privateHints: selfState ? [...selfState.privateHints] : [],
@@ -2734,6 +3197,7 @@ export class GameRoom {
       postMatchPartyOffer: this.postMatchPartyOffer
         ? { ...this.postMatchPartyOffer, votes: { ...this.postMatchPartyOffer.votes }, eligibleVoterIds: [...this.postMatchPartyOffer.eligibleVoterIds] }
         : null,
+      customPrompts: [...this.xclassCustomPrompts],
       history: [...this.xclassHistory],
     };
   }
@@ -2814,6 +3278,18 @@ export class GameRoom {
       postMatchPartyOffer: this.postMatchPartyOffer,
       pendingNextSkipCount: this.pendingNextSkipCount,
       pendingPrevPlayerId: this.pendingPrevPlayerId,
+      initialDeckSize: this.initialDeckSize,
+      lastShuffleAt: this.lastShuffleAt,
+      lastShuffleEventId: this.lastShuffleEventId,
+      lastShuffleScope: this.lastShuffleScope,
+      firstTurnEventId: this.firstTurnEventId,
+      firstTurnPlayerId: this.firstTurnPlayerId,
+      firstTurnSeatIndex: this.firstTurnSeatIndex,
+      preMatchShuffleCount: this.preMatchShuffleCount,
+      deadlockNotice: this.deadlockNotice,
+      xclassCustomPrompts: [...this.xclassCustomPrompts],
+      xclassPostponedOffers: [...this.xclassPostponedOffers.entries()],
+      xclassRetryQueuedPlayerIds: [...this.xclassRetryQueuedPlayerIds],
     };
   }
 
@@ -2890,6 +3366,24 @@ export class GameRoom {
     room.postMatchPartyOffer = state.postMatchPartyOffer ?? null;
     room.pendingNextSkipCount = state.pendingNextSkipCount ?? 0;
     room.pendingPrevPlayerId = state.pendingPrevPlayerId ?? null;
+    room.initialDeckSize =
+      typeof state.initialDeckSize === 'number' && state.initialDeckSize > 0
+        ? state.initialDeckSize
+        : state.deck.length +
+          state.discardPile.length +
+          state.players.reduce((sum, p) => sum + p.hand.length, 0) +
+          (state.centerCard ? 1 : 0);
+    room.lastShuffleAt = state.lastShuffleAt ?? null;
+    room.lastShuffleEventId = state.lastShuffleEventId ?? null;
+    room.lastShuffleScope = state.lastShuffleScope ?? null;
+    room.firstTurnEventId = state.firstTurnEventId ?? null;
+    room.firstTurnPlayerId = state.firstTurnPlayerId ?? null;
+    room.firstTurnSeatIndex = typeof state.firstTurnSeatIndex === 'number' ? state.firstTurnSeatIndex : null;
+    room.preMatchShuffleCount = state.preMatchShuffleCount ?? 0;
+    room.deadlockNotice = state.deadlockNotice ?? null;
+    room.xclassCustomPrompts = state.xclassCustomPrompts ?? [];
+    room.xclassPostponedOffers = new Map(state.xclassPostponedOffers ?? []);
+    room.xclassRetryQueuedPlayerIds = new Set(state.xclassRetryQueuedPlayerIds ?? []);
     room.disableLocalTimers = Boolean(opts?.disableLocalTimers);
     if (opts?.persistenceInfo) room.persistenceInfo = opts.persistenceInfo;
     if (!room.disableLocalTimers && room.deadlineAt !== null) room.armTimerFromDeadline();

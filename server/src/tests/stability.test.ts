@@ -26,14 +26,14 @@ class SimulatedPersistentStore implements RoomStore {
   touch(code: string, at?: number) { return this.inner.touch(code, at); }
 }
 
-function withDbs<T>(fn: (movieDb: MovieDatabase, xclassDb: XClassDatabase) => T): T {
+async function withDbs<T>(fn: (movieDb: MovieDatabase, xclassDb: XClassDatabase) => T | Promise<T>): Promise<T> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-stab-'));
   const tmpMoviePath = path.join(tmpDir, 'cinema_game.sqlite3');
   fs.copyFileSync(CONFIG.sqlitePath, tmpMoviePath);
   const movieDb = new MovieDatabase(tmpMoviePath);
   const xclassDb = new XClassDatabase(CONFIG.xclassSqlitePath);
   try {
-    return fn(movieDb, xclassDb);
+    return await fn(movieDb, xclassDb);
   } finally {
     movieDb.close();
     xclassDb.close();
@@ -71,9 +71,9 @@ test('Mission Stability: stale socket detachConnection cannot mark newer connect
   });
 });
 
-test('Mission Stability: Difficulty presets sync turn timers cleanly in Classic and XClass', () => {
+test('Mission Stability: CW-009 deck difficulty presets stay decoupled from turn timer in Classic and XClass', () => {
   withDbs((mdb, xdb) => {
-    const room = new GameRoom('223344', { difficulty: 'easy', gameLevel: 'xclass' }, mdb, () => {}, xdb);
+    const room = new GameRoom('223344', { difficulty: 'easy', turnTimerSeconds: 90, gameLevel: 'xclass' }, mdb, () => {}, xdb);
     try {
       assert.equal(room.settings.difficulty, 'easy');
       assert.equal(room.settings.turnTimerSeconds, 90);
@@ -82,20 +82,20 @@ test('Mission Stability: Difficulty presets sync turn timers cleanly in Classic 
       assert.equal(host.ok, true);
       if (!host.ok) return;
 
-      // Switch preset -> updates timer automatically
-      assert.equal(room.updateSettings(host.player.id, { difficulty: 'hard' }).ok, true);
-      assert.equal(room.settings.difficulty, 'hard');
-      assert.equal(room.settings.turnTimerSeconds, 30);
+      // Switch deck difficulty independently without overwriting turn timer
+      assert.equal(room.updateSettings(host.player.id, { difficulty: 'difficult' }).ok, true);
+      assert.equal(room.settings.difficulty, 'difficult');
+      assert.equal(room.settings.turnTimerSeconds, 90);
 
-      // Customizing timer after preset switches difficulty to 'custom' without altering XClass settings
+      // Customizing turn timer keeps deck difficulty & XClass settings intact
       assert.equal(room.updateSettings(host.player.id, { turnTimerSeconds: 60 }).ok, true);
-      assert.equal(room.settings.difficulty, 'custom');
+      assert.equal(room.settings.difficulty, 'difficult');
       assert.equal(room.settings.turnTimerSeconds, 60);
       assert.equal(room.settings.xclass.hintKeysPerPlayer, 3);
 
-      // Balanced preset -> 45s
-      assert.equal(room.updateSettings(host.player.id, { difficulty: 'balanced' }).ok, true);
-      assert.equal(room.settings.turnTimerSeconds, 45);
+      // Legacy 'balanced' name maps safely to 'normal'
+      assert.equal(room.updateSettings(host.player.id, { difficulty: 'balanced' as never }).ok, true);
+      assert.equal(room.settings.difficulty, 'normal');
     } finally {
       room.dispose();
     }
@@ -110,6 +110,7 @@ test('Mission Stability: Single-node durable cache persists to Neon-like store &
       const created = await rm1.createRoomAsync('Arjun', 'aperture', {
         maxPlayers: 2,
         difficulty: 'easy',
+        turnTimerSeconds: 90,
         gameLevel: 'xclass',
       });
       assert.equal(created.ok, true);
@@ -150,8 +151,8 @@ test('Mission Stability: Single-node durable cache persists to Neon-like store &
   });
 });
 
-test('Mission Stability: Expired deadline after restart executes timeout EXACTLY ONCE', () => {
-  withDbs((mdb, xdb) => {
+test('Mission Stability: Expired deadline after restart executes timeout EXACTLY ONCE', async () => {
+  await withDbs((mdb, xdb) => {
     const room = new GameRoom('334455', { maxPlayers: 2, startingHandSize: 5 }, mdb, () => {}, xdb);
     try {
       const h = room.addPlayer('Host', 'aperture', 'tok_h_123456789012', null, true);
@@ -161,14 +162,15 @@ test('Mission Stability: Expired deadline after restart executes timeout EXACTLY
       room.startGame(h.player.id);
 
       const persisted = room.toPersistedState();
+      const starterIdx = persisted.players.findIndex((p) => p.id === persisted.activePlayerId);
       persisted.deadlineAt = Date.now() - 10_000;
 
       const restored = GameRoom.fromPersistedState(persisted, mdb, () => {}, xdb, { disableLocalTimers: true });
       try {
         assert.equal(restored.advanceIfExpired(), true);
         assert.equal(restored.advanceIfExpired(), false);
-        assert.equal(restored.players[0].stats.timeouts, 1);
-        assert.equal(restored.players[0].hand.length, 6);
+        assert.equal(restored.players[starterIdx].stats.timeouts, 1);
+        assert.equal(restored.players[starterIdx].hand.length, 6);
       } finally {
         restored.dispose();
       }
